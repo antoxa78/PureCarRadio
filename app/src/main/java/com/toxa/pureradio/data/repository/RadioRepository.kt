@@ -172,8 +172,16 @@ class RadioRepository {
     suspend fun getTags(limit: Int = 500): List<Tag> =
         withFallback(emptyList()) { service -> service.getTags(limit = limit) }
 
+    /** Null when every mirror failed, so a refresh can keep its cached list. */
+    suspend fun getTagsOrNull(limit: Int = 500): List<Tag>? =
+        withFallback(null) { service -> service.getTags(limit = limit) }
+
     suspend fun getCountries(): List<Country> =
         withFallback(emptyList()) { service -> service.getCountries() }
+
+    /** Null when every mirror failed, so a refresh can keep its cached list. */
+    suspend fun getCountriesOrNull(): List<Country>? =
+        withFallback(null) { service -> service.getCountries() }
 
     suspend fun getStationsByUuid(uuids: String): List<Station> =
         withFallback(emptyList()) { service -> service.getStationsByUuid(uuids) }

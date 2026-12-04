@@ -328,6 +328,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var lastInteractionTime = System.currentTimeMillis()
     private var consecutiveErrors = 0
     private var searchJob: kotlinx.coroutines.Job? = null
+    /** The actual search request, separate from the debounce job in [searchJob]. */
+    private var searchRequestJob: kotlinx.coroutines.Job? = null
+
+    /** Cancels pending and in-flight searches so stale results can't land on another screen. */
+    private fun cancelSearchLoads() {
+        val wasRunning = searchJob?.isActive == true || searchRequestJob?.isActive == true
+        searchJob?.cancel()
+        searchJob = null
+        searchRequestJob?.cancel()
+        searchRequestJob = null
+        // Cancelled requests skip their own cleanup, so release the spinner here.
+        if (wasRunning) _isLoading.value = false
+    }
 
     /** Current station-list load (popular / genre / country); a newer load cancels it. */
     private var stationsJob: kotlinx.coroutines.Job? = null
@@ -500,6 +513,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _isPlaying.value = isPlaying
+                        if (isPlaying) lastInteractionTime = System.currentTimeMillis()
                     }
 
                     override fun onMediaMetadataChanged(metadata: androidx.media3.common.MediaMetadata) {
@@ -813,7 +827,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             content.append("#EXTINF:-1 tvg-id=\"${station.stationUuid}\" tvg-logo=\"${station.favicon}\" group-title=\"${station.tags}\" tvg-country=\"${station.countryCode ?: ""}\",${station.name}\n")
             // Custom tag for full station metadata recovery (values are escaped)
             content.append("#EXT-X-PURE-RADIO-DATA:uuid=${escapeM3uValue(station.stationUuid)};name=${escapeM3uValue(station.name)};favicon=${escapeM3uValue(station.favicon)};tags=${escapeM3uValue(station.tags)};country=${escapeM3uValue(station.country)};countrycode=${escapeM3uValue(station.countryCode ?: "")};lang=${escapeM3uValue(station.language)};votes=${station.votes};codec=${escapeM3uValue(station.codec ?: "")};bitrate=${station.bitrate}\n")
-            content.append("${station.url}\n")
+            content.append("${station.streamUrl}\n")
         }
         return content.toString()
     }
@@ -1043,14 +1057,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isLoading.value = true
         try {
             val stats = repository.getStats()
-            if (stats != null) {
-                _serverStats.value = stats
+            val tags = repository.getTagsOrNull(limit = 500)
+            val countries = repository.getCountriesOrNull()
+
+            if (stats != null) _serverStats.value = stats
+            // Keep the cached lists when a mirror fails instead of wiping the
+            // Genres/Countries screens with an empty result.
+            if (!tags.isNullOrEmpty()) _tags.value = tags
+            if (!countries.isNullOrEmpty()) _countries.value = countries
+            refreshHomeTotals()
+
+            if (stats != null && !tags.isNullOrEmpty() && !countries.isNullOrEmpty()) {
                 _lastDbUpdate.value = System.currentTimeMillis()
                 prefs.edit().putLong("last_db_update", _lastDbUpdate.value).apply()
+            } else {
+                _error.value = str(R.string.error_database_update)
             }
-            _tags.value = repository.getTags(limit = 500)
-            _countries.value = repository.getCountries()
-            refreshHomeTotals()
         } catch (e: Exception) {
             _error.value = str(R.string.error_database_update)
         } finally {
@@ -1412,7 +1434,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedCountry.value?.let { selectCountry(it) }
             }
             NavigationItem.Search -> {
-                if (_searchQuery.value.length > 2) onSearchQueryChange(_searchQuery.value)
+                if (_selectedSearchTag.value != null) {
+                    selectSearchTag(_selectedSearchTag.value)
+                } else if (_searchQuery.value.length > 2) {
+                    onSearchQueryChange(_searchQuery.value)
+                }
             }
             else -> {}
         }
@@ -1420,10 +1446,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectNavigationItem(item: NavigationItem, force: Boolean = false) {
         val isNewItem = _selectedNavItem.value != item
-        if (!isNewItem && !force && item != NavigationItem.Search) return
+        val hasSubState = _selectedTag.value != null || _selectedCountry.value != null ||
+            _selectedSearchTag.value != null || _settingsSubMenu.value != null
+        if (!isNewItem && !force && item != NavigationItem.Search && !hasSubState) return
         
         cancelStationLoads()
         cancelHomeLoad()
+        cancelSearchLoads()
         _selectedNavItem.value = item
         _error.value = null
         _selectedTag.value = null
@@ -1528,7 +1557,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Re-filters the loaded stations and tile counts without loading anything. */
     private fun applyFiltersLocally() {
         val bitrates = _selectedBitrates.value
-        _stations.value = _allStations.value.filter { matchesBitrateFilter(it, bitrates) }
+        val selectedSearchTag = _selectedSearchTag.value
+        val baseStations = if (_selectedNavItem.value == NavigationItem.Search && selectedSearchTag != null) {
+            _allStations.value.filter { station ->
+                station.tags.split(",").any { it.trim().equals(selectedSearchTag, ignoreCase = true) }
+            }
+        } else {
+            _allStations.value
+        }
+        _stations.value = baseStations.filter { matchesBitrateFilter(it, bitrates) }
 
         _genreGroups.value = _genreGroups.value.map { group ->
             if (!group.isLoaded) group
@@ -1576,10 +1613,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     NavigationItem.Home, NavigationItem.Genres -> {
                         val tag = _selectedTag.value
-                        if (tag != null) {
-                            repository.searchStations(tag = tag.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
-                        } else {
-                            repository.searchStations(limit = 100, offset = newOffset, hideBroken = hideBroken)
+                        val country = _selectedCountry.value
+                        when {
+                            tag != null -> repository.searchStations(tag = tag.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
+                            country != null -> repository.searchStations(country = country.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
+                            else -> repository.searchStations(limit = 100, offset = newOffset, hideBroken = hideBroken)
                         }
                     }
                     NavigationItem.Countries -> {
@@ -1867,18 +1905,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val idx = merged.indexOfFirst { it.stationUuid == updated.stationUuid }
                     if (idx != -1) {
                         merged[idx] = updated
-                    } else {
+                    } else if (_favorites.value.contains(updated.stationUuid)) {
+                        // Only add stations that are still favourites; the user may have
+                        // removed one while this refresh was in flight.
                         merged.add(updated)
                     }
                 }
                 val enriched = enrichStationsWithVotes(merged)
-                _favoriteStations.value = enriched
-                saveFavoritesToPrefs(_favorites.value, enriched)
+                // Re-merge after the enrichment suspension points: favourites added or
+                // removed while it was running must be reflected in the final list.
+                val enrichedByUuid = enriched.associateBy { it.stationUuid }
+                val latest = _favoriteStations.value
+                val finalList = buildList {
+                    val seen = mutableSetOf<String>()
+                    latest.forEach { station ->
+                        if (_favorites.value.contains(station.stationUuid) &&
+                            seen.add(station.stationUuid)
+                        ) {
+                            add(enrichedByUuid[station.stationUuid] ?: station)
+                        }
+                    }
+                    enriched.forEach { station ->
+                        if (_favorites.value.contains(station.stationUuid) &&
+                            seen.add(station.stationUuid)
+                        ) {
+                            add(station)
+                        }
+                    }
+                }
+                _favoriteStations.value = finalList
+                saveFavoritesToPrefs(_favorites.value, finalList)
                 if (_selectedNavItem.value == NavigationItem.Favourites) {
-                    _stations.value = enriched
+                    _allStations.value = finalList
+                    _stations.value = finalList
                 }
                 _currentStation.value?.let { current ->
-                    enriched.find { it.stationUuid == current.stationUuid }?.let {
+                    finalList.find { it.stationUuid == current.stationUuid }?.let {
                         if (it.countryCode != current.countryCode) {
                             _currentStation.value = it
                         }
@@ -1930,7 +1992,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     tags = if (station.tags.isBlank()) match.tags else station.tags,
                     country = if (station.country.isBlank()) match.country else station.country,
                     countryCode = station.countryCode ?: match.countryCode,
-                    language = if (station.language.isBlank()) match.language else station.language
+                    language = if (station.language.isBlank()) match.language else station.language,
+                    urlResolved = station.urlResolved ?: match.urlResolved
                 )
             } else {
                 true to null
@@ -1946,11 +2009,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val updatedStations = repository.getStationsByUuid(uuids)
-                if (updatedStations.isNotEmpty()) {
-                    val currentOrder = _recentStations.value.map { it.stationUuid }
-                    val updatedList = currentOrder.mapNotNull { uuid ->
-                        updatedStations.find { it.stationUuid == uuid }
-                    }
+                // Merge into the latest list: stations that Radio Browser doesn't know
+                // (imported playlists, custom URLs) and entries added while the request
+                // was running must not be dropped.
+                val updatedByUuid = updatedStations.associateBy { it.stationUuid }
+                val current = _recentStations.value
+                val updatedList = current.map { station ->
+                    updatedByUuid[station.stationUuid] ?: station
+                }
+                if (updatedList != current) {
                     _recentStations.value = updatedList
                     saveRecentsToPrefs(updatedList)
                     if (_selectedNavItem.value == NavigationItem.Recent) {
@@ -1986,6 +2053,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         saveFavoritesToPrefs(currentFavorites, currentStationList)
         
         if (_selectedNavItem.value == NavigationItem.Favourites) {
+            _allStations.value = currentStationList
             _stations.value = currentStationList
         }
     }
@@ -1997,9 +2065,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val content = generateM3uContent()
                 
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        outputStream.write(content.toByteArray(Charsets.UTF_8))
-                    }
+                    val outputStream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Could not open the selected file")
+                    outputStream.use { it.write(content.toByteArray(Charsets.UTF_8)) }
                 }
                 _error.value = str(R.string.status_favorites_exported)
             } catch (e: Exception) {
@@ -2127,8 +2195,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
+        _selectedSearchTag.value = null
         if (query.length > 2) {
-            searchJob?.cancel()
+            cancelSearchLoads()
             searchJob = viewModelScope.launch {
                 delay(400)
                 when (_searchMode.value) {
@@ -2138,41 +2207,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         } else if (query.isEmpty()) {
             clearSearch()
+        } else {
+            // Too short to search: stop any older request so it can't overwrite
+            // results for the text that is now in the field.
+            cancelSearchLoads()
+            _isLoading.value = false
         }
     }
 
     fun selectSearchTag(tagName: String?) {
+        cancelSearchLoads()
         _selectedSearchTag.value = tagName
         if (tagName == null) {
             applyFilters()
         } else {
             val hideBroken = _hideBrokenStations.value
-            val localFiltered = _allStations.value.filter { station ->
+            val bitrates = _selectedBitrates.value
+            val matchesTag: (Station) -> Boolean = { station ->
                 station.tags.split(",").any { it.trim().equals(tagName, ignoreCase = true) }
             }
-            _stations.value = localFiltered
-            
-            viewModelScope.launch {
+            _stations.value = _allStations.value
+                .filter { matchesTag(it) && matchesBitrateFilter(it, bitrates) }
+
+            searchRequestJob = viewModelScope.launch {
                 _isLoading.value = true
                 try {
                     val remoteStations = repository.searchStations(tag = tagName, limit = 100, hideBroken = hideBroken)
                     _hasMoreStations.value = false
                     val combined = (_allStations.value + remoteStations).distinctBy { it.stationUuid }
                     _allStations.value = combined
-                    val filtered = combined.filter { station ->
-                        station.tags.split(",").any { it.trim().equals(tagName, ignoreCase = true) }
+                    _stations.value = combined.filter {
+                        matchesTag(it) && matchesBitrateFilter(it, bitrates)
                     }
-                    _stations.value = filtered
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                 } finally {
-                    _isLoading.value = false
+                    if (isActive) _isLoading.value = false
                 }
             }
         }
     }
 
     fun clearSearch() {
-        searchJob?.cancel()
+        cancelSearchLoads()
+        _isLoading.value = false
         _searchQuery.value = ""
         _allStations.value = emptyList()
         _stations.value = emptyList()
@@ -2182,13 +2261,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun searchStationsByTag(tagQuery: String) {
+        searchRequestJob?.cancel()
         _isLoading.value = true
         _error.value = null
         _selectedSearchTag.value = null
         _stationOffset.value = 0
         _hasMoreStations.value = true
         
-        viewModelScope.launch {
+        searchRequestJob = viewModelScope.launch {
             try {
                 val hideBroken = _hideBrokenStations.value
                 var offset = 0
@@ -2218,10 +2298,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 
                 _hasMoreStations.value = false
                 updateStations(allResults)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = str(R.string.error_tag_search)
             } finally {
-                _isLoading.value = false
+                if (isActive) _isLoading.value = false
             }
         }
     }
@@ -2296,11 +2378,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val builder = MediaItem.Builder()
-                        .setUri(s.url)
+                        .setUri(s.streamUrl)
                         .setMediaId(sId)
                         .setMediaMetadata(metaBuilder.build())
                     
-                    val isHls = s.url.lowercase().let { url ->
+                    val isHls = s.streamUrl.lowercase().let { url ->
                         url.endsWith(".m3u8") || url.endsWith(".m3u")
                     } || (s.codec?.contains("hls", ignoreCase = true) == true)
                     if (isHls) {
@@ -2335,11 +2417,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val sId = if (parentId != null) "$parentId|station:${finalStation.stationUuid}" else finalStation.stationUuid
                 
                 val mediaItemBuilder = MediaItem.Builder()
-                    .setUri(finalStation.url)
+                    .setUri(finalStation.streamUrl)
                     .setMediaId(sId)
                     .setMediaMetadata(metaBuilder.build())
                 
-                val isHls = finalStation.url.lowercase().let { url ->
+                val isHls = finalStation.streamUrl.lowercase().let { url ->
                     url.endsWith(".m3u8") || url.endsWith(".m3u")
                 } || (finalStation.codec?.contains("hls", ignoreCase = true) == true)
                 if (isHls) {
@@ -2361,9 +2443,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             player.stop()
             player.clearMediaItems()
             val builder = MediaItem.Builder()
-                .setUri(station.url)
+                .setUri(station.streamUrl)
                 .setMediaId(station.stationUuid)
-            if (station.url.lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
+            if (station.streamUrl.lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
                 || (station.codec?.contains("hls", ignoreCase = true) == true)
             ) {
                 builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
@@ -2421,12 +2503,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchStations(query: String) {
         if (query.isEmpty()) return
+        searchRequestJob?.cancel()
         _isLoading.value = true
         _error.value = null
         _stationOffset.value = 0
         _hasMoreStations.value = true
         
-        viewModelScope.launch {
+        searchRequestJob = viewModelScope.launch {
             try {
                 val results = repository.searchStations(query = query, hideBroken = _hideBrokenStations.value)
                 val finalResults = if (_selectedBitrates.value.contains(BitrateFilter.FLAC)) {
@@ -2436,10 +2519,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rankedResults = VoiceQuery.rank(finalResults, query)
                 _hasMoreStations.value = rankedResults.size >= 100
                 updateStations(rankedResults)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = str(R.string.error_search_failed)
             } finally {
-                _isLoading.value = false
+                if (isActive) _isLoading.value = false
             }
         }
     }

@@ -164,6 +164,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun isFilterableParent(parentId: String): Boolean =
         parentId == "popular" ||
+            parentId == "home_screen" ||
             parentId.startsWith("genre_") ||
             parentId.startsWith("country_") ||
             parentId.startsWith("search_")
@@ -275,6 +276,12 @@ class PlaybackService : MediaLibraryService() {
         override fun stop() {
             service.cancelRetryJob()
             super.stop()
+        }
+
+        override fun pause() {
+            // A pending error retry must not resume playback after the user paused.
+            service.cancelRetryJob()
+            super.pause()
         }
 
         override fun getMediaMetadata(): MediaMetadata {
@@ -469,6 +476,7 @@ class PlaybackService : MediaLibraryService() {
                     retryJob = serviceScope.launch {
                         delay(backoffMs)
                         if (player.currentMediaItem?.mediaId != mediaId) return@launch
+                        if (!player.playWhenReady) return@launch
                         player.prepare()
                         player.play()
                     }
@@ -480,6 +488,7 @@ class PlaybackService : MediaLibraryService() {
                     retryJob = serviceScope.launch {
                         delay(2000)
                         if (player.currentMediaItem?.mediaId != mediaId) return@launch
+                        if (!player.playWhenReady) return@launch
                         player.seekToNextMediaItem()
                         player.prepare()
                         player.play()
@@ -519,12 +528,17 @@ class PlaybackService : MediaLibraryService() {
                                     object : com.google.gson.reflect.TypeToken<List<Station>>() {}.type
                                 )
                                 if (stations.isNotEmpty()) {
-                                    val mediaItems = stations.map { createPlayableItem(it, forPlayback = true) }
-                                    val startIndex = stations.indexOfFirst { it.stationUuid == lastUuid }.coerceAtLeast(0)
-                                    player.setMediaItems(mediaItems, startIndex, 0L)
-                                    player.prepare()
-                                    if (autoResume) player.play()
-                                    return@launch
+                                    val startIndex = stations.indexOfFirst { it.stationUuid == lastUuid }
+                                    // With resume enabled, don't start a different station just
+                                    // because favourites exist; fall through to the last-station
+                                    // fallback below when it isn't in the favourites list.
+                                    if (!autoResume || startIndex >= 0) {
+                                        val mediaItems = stations.map { createPlayableItem(it, forPlayback = true) }
+                                        player.setMediaItems(mediaItems, startIndex.coerceAtLeast(0), 0L)
+                                        player.prepare()
+                                        if (autoResume) player.play()
+                                        return@launch
+                                    }
                                 }
                             } catch (_: Exception) {}
                         }
@@ -556,11 +570,27 @@ class PlaybackService : MediaLibraryService() {
                     ?: return Futures.immediateFailedFuture(IllegalStateException("No last station to resume"))
                 return try {
                     val station = com.google.gson.Gson().fromJson(lastJson, Station::class.java)
-                    val mediaItem = createPlayableItem(station, forPlayback = true)
+                    // Provide the favourites as the playlist so the car's next/previous
+                    // controls keep working after resumption. If the resumed station
+                    // isn't a favourite, keep it at the front.
+                    val favorites = try {
+                        prefs.getString("favorite_stations_json", null)?.let { json ->
+                            com.google.gson.Gson().fromJson<List<Station>>(
+                                json,
+                                object : com.google.gson.reflect.TypeToken<List<Station>>() {}.type
+                            )
+                        } ?: emptyList()
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    val favoriteIndex = favorites.indexOfFirst { it.stationUuid == station.stationUuid }
+                    val playlist = if (favoriteIndex >= 0) favorites else listOf(station) + favorites
+                    val startIndex = if (favoriteIndex >= 0) favoriteIndex else 0
+                    val mediaItems = playlist.map { createPlayableItem(it, forPlayback = true) }
                     Futures.immediateFuture(
                         MediaSession.MediaItemsWithStartPosition(
-                            ImmutableList.of(mediaItem),
-                            /* startIndex= */ 0,
+                            ImmutableList.copyOf(mediaItems),
+                            /* startIndex= */ startIndex,
                             /* startPositionMs= */ 0L
                         )
                     )
@@ -662,21 +692,62 @@ class PlaybackService : MediaLibraryService() {
                             visibleGenres = setOf("rock", "pop", "jazz", "electronic", "news", "classical")
                         }
                         val visibleCountries = prefs.getStringSet("visible_countries", emptySet()) ?: emptySet()
-                        val items = mutableListOf<MediaItem>()
-                        visibleGenres.forEach { genre ->
-                            val encodedGenre = MediaUtils.encodeBrowseName(genre)
-                            items.add(createBrowsableItem("genre_$encodedGenre", formatBrowseTitle(genre), Uri.parse(MediaUtils.getGenreImageUrl(genre))))
+                        if (visibleGenres.isEmpty() && visibleCountries.isEmpty()) {
+                            // Phone Home shows the top stations when nothing is pinned to it.
+                            // Mirror that here instead of returning an empty folder.
+                            serviceScope.future {
+                                try {
+                                    val filters = currentBitrateFilters()
+                                    val cacheKey = browseCacheKey("home_screen", filters)
+                                    val cached = browseCache.get(cacheKey)
+                                    val items = cached ?: withTimeoutOrNull(10_000L) {
+                                        val hideBroken = prefs.getBoolean("hide_broken", true)
+                                        coroutineScope {
+                                            val main = async {
+                                                repository.getTopStations(
+                                                    limit = if (filters.isEmpty()) 100 else filteredBrowseLimit,
+                                                    hideBroken = hideBroken
+                                                )
+                                            }
+                                            val flac = if (filters.contains(BitrateFilter.FLAC)) async {
+                                                repository.searchStations(tag = "flac", limit = 100, hideBroken = hideBroken)
+                                            } else null
+                                            val stations = (main.await() + (flac?.await() ?: emptyList()))
+                                                .distinctBy { it.stationUuid }
+                                            val newItems = filterStations(stations, filters)
+                                                .map { createPlayableItem(it, parentId = "home_screen") }
+                                            browseCache.put(cacheKey, newItems)
+                                            newItems
+                                        }
+                                    } ?: emptyList()
+
+                                    val pagedItems = if (page >= 0 && pageSize >= 1) {
+                                        val start = (page * pageSize).coerceAtMost(items.size)
+                                        val end = ((page + 1) * pageSize).coerceAtMost(items.size)
+                                        items.subList(start, end)
+                                    } else items
+                                    LibraryResult.ofItemList(ImmutableList.copyOf(pagedItems), params)
+                                } catch (e: Exception) {
+                                    LibraryResult.ofItemList(ImmutableList.of(), params)
+                                }
+                            }
+                        } else {
+                            val items = mutableListOf<MediaItem>()
+                            visibleGenres.forEach { genre ->
+                                val encodedGenre = MediaUtils.encodeBrowseName(genre)
+                                items.add(createBrowsableItem("genre_$encodedGenre", formatBrowseTitle(genre), Uri.parse(MediaUtils.getGenreImageUrl(genre))))
+                            }
+                            visibleCountries.forEach { countryName ->
+                                val encodedCountry = MediaUtils.encodeBrowseName(countryName)
+                                items.add(createBrowsableItem("country_$encodedCountry", formatBrowseTitle(countryName), Uri.parse(MediaUtils.getCategoryImageUrl("countries"))))
+                            }
+                            val pagedItems = if (page >= 0 && pageSize >= 1) {
+                                val start = (page * pageSize).coerceAtMost(items.size)
+                                val end = ((page + 1) * pageSize).coerceAtMost(items.size)
+                                items.subList(start, end)
+                            } else items
+                            Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(pagedItems), params))
                         }
-                        visibleCountries.forEach { countryName ->
-                            val encodedCountry = MediaUtils.encodeBrowseName(countryName)
-                            items.add(createBrowsableItem("country_$encodedCountry", formatBrowseTitle(countryName), Uri.parse(MediaUtils.getCategoryImageUrl("countries"))))
-                        }
-                        val pagedItems = if (page >= 0 && pageSize >= 1) {
-                            val start = (page * pageSize).coerceAtMost(items.size)
-                            val end = ((page + 1) * pageSize).coerceAtMost(items.size)
-                            items.subList(start, end)
-                        } else items
-                        Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(pagedItems), params))
                     }
                     "popular" -> serviceScope.future {
                         try {
@@ -716,14 +787,17 @@ class PlaybackService : MediaLibraryService() {
                     }
                     "genres" -> serviceScope.future {
                         try {
-                            val cached = browseCache.get("genres")
+                            val minTagFilter = prefs.getBoolean("min_tag_filter", true)
+                            val cacheKey = "genres|min:$minTagFilter"
+                            val cached = browseCache.get(cacheKey)
                             val items = cached ?: withTimeoutOrNull(10_000L) {
                                 val tags = repository.getTags(limit = 500)
+                                    .filter { !minTagFilter || it.stationcount >= 101 }
                                 val newItems = tags.map { tag ->
                                     val encodedTag = MediaUtils.encodeBrowseName(tag.name)
                                     createBrowsableItem("genre_${encodedTag}", formatBrowseTitle(tag.name), Uri.parse(MediaUtils.getGenreImageUrl(tag.name)))
                                 }
-                                browseCache.put("genres", newItems)
+                                browseCache.put(cacheKey, newItems)
                                 newItems
                             } ?: emptyList()
                             
@@ -1113,7 +1187,7 @@ class PlaybackService : MediaLibraryService() {
                             val prefs = getSharedPreferences("pure_radio_prefs", MODE_PRIVATE)
                             val hideBroken = prefs.getBoolean("hide_broken", true)
                             val siblings = when {
-                                parentId == "popular" -> repository.getTopStations(
+                                parentId == "popular" || parentId == "home_screen" -> repository.getTopStations(
                                     limit = if (filters.isEmpty()) 100 else filteredBrowseLimit,
                                     hideBroken = hideBroken
                                 )
@@ -1164,7 +1238,7 @@ class PlaybackService : MediaLibraryService() {
                             // regular query may not return.
                             val flacSiblings = if (filters.contains(BitrateFilter.FLAC)) {
                                 when {
-                                    parentId == "popular" -> repository.searchStations(
+                                    parentId == "popular" || parentId == "home_screen" -> repository.searchStations(
                                         tag = "flac", limit = 100, hideBroken = hideBroken
                                     )
                                     parentId.startsWith("genre_") -> {
@@ -1417,7 +1491,7 @@ class PlaybackService : MediaLibraryService() {
         val appIconBytes = if (artworkUri == null) getAppIconArtworkBytes() else null
 
         val isHlsStream = isHls
-                || station.url.lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
+                || station.streamUrl.lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
                 || (station.codec?.contains("hls", ignoreCase = true) == true)
         
         val stationJson = com.google.gson.Gson().toJson(station)
@@ -1449,7 +1523,7 @@ class PlaybackService : MediaLibraryService() {
 
         val builder = MediaItem.Builder()
             .setMediaId(mediaId)
-            .setUri(station.url)
+            .setUri(station.streamUrl)
             .setLiveConfiguration(MediaItem.LiveConfiguration.Builder()
                 .setMaxPlaybackSpeed(1.02f)
                 .setMinPlaybackSpeed(0.98f)
@@ -1483,7 +1557,11 @@ class PlaybackService : MediaLibraryService() {
         retryJob?.cancel()
         retryJob = null
         mediaLibrarySession?.run {
+            // MediaSession.release() only detaches controllers and listeners; the app
+            // still owns the underlying player and must release it.
+            val playerToRelease = player
             release()
+            playerToRelease.release()
             mediaLibrarySession = null
         }
         serviceJob.cancel()

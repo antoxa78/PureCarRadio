@@ -1076,6 +1076,9 @@ fun PhoneSearchScreen(
     val context = LocalContext.current
     val searchFocusRequester = remember { FocusRequester() }
     val isCar = remember(context) { isCarUi(context) }
+    val voicePermissionDenied = stringResource(R.string.voice_permission_denied)
+    val voiceError = stringResource(R.string.voice_error)
+    val voiceUnavailable = stringResource(R.string.voice_unavailable)
 
     val voiceSearch = rememberVoiceSearchController(
         onPartialResult = { partial ->
@@ -1093,11 +1096,11 @@ fun PhoneSearchScreen(
         onError = { error ->
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                    viewModel.setError(context.getString(R.string.voice_permission_denied))
+                    viewModel.setError(voicePermissionDenied)
                 SpeechRecognizer.ERROR_NETWORK,
                 SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
                 SpeechRecognizer.ERROR_SERVER ->
-                    viewModel.setError(context.getString(R.string.voice_error))
+                    viewModel.setError(voiceError)
                 else -> Unit
             }
         }
@@ -1110,7 +1113,7 @@ fun PhoneSearchScreen(
             searchFocusRequester.requestFocus()
             voiceSearch.start()
         } else {
-            viewModel.setError(context.getString(R.string.voice_permission_denied))
+            viewModel.setError(voicePermissionDenied)
         }
     }
 
@@ -1118,7 +1121,7 @@ fun PhoneSearchScreen(
         keyboardController?.hide()
         when {
             !voiceSearch.isAvailable ->
-                viewModel.setError(context.getString(R.string.voice_unavailable))
+                viewModel.setError(voiceUnavailable)
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
@@ -3144,6 +3147,8 @@ fun PhoneScreensaver(viewModel: MainViewModel) {
     val screensaverMode by viewModel.screensaverMode.collectAsState()
     val mediaMetadata by viewModel.mediaMetadata.collectAsState()
     val waveformType by viewModel.waveformType.collectAsState()
+
+    BackHandler { viewModel.resetScreensaverTimer() }
 
     val infiniteTransition = rememberInfiniteTransition(label = "Bounce")
     val xOffset by infiniteTransition.animateFloat(

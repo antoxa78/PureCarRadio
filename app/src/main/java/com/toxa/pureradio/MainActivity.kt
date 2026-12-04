@@ -406,6 +406,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
     val pendingImportStations by viewModel.pendingImportStations.collectAsState()
     val selectedTag by viewModel.selectedTag.collectAsState()
     val selectedCountry by viewModel.selectedCountry.collectAsState()
+    val selectedSearchTag by viewModel.selectedSearchTag.collectAsState()
     var showExitDialog by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
@@ -419,6 +420,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
                 (selectedNavItem == NavigationItem.Home || selectedNavItem == NavigationItem.Genres) -> viewModel.selectTag(null)
             selectedCountry != null &&
                 (selectedNavItem == NavigationItem.Home || selectedNavItem == NavigationItem.Countries) -> viewModel.selectCountry(null)
+            selectedSearchTag != null && selectedNavItem == NavigationItem.Search -> viewModel.selectSearchTag(null)
             selectedNavItem != NavigationItem.Home -> viewModel.selectNavigationItem(NavigationItem.Home)
             else -> {
                 if (quitConfirmationEnabled) {

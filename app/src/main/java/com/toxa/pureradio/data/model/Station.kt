@@ -13,5 +13,10 @@ data class Station(
     @SerializedName("language") val language: String,
     @SerializedName("votes") val votes: Int,
     @SerializedName("codec") val codec: String? = "",
-    @SerializedName("bitrate") val bitrate: Int
-)
+    @SerializedName("bitrate") val bitrate: Int,
+    /** Radio Browser's resolved stream URL; many `url` values are .pls/.m3u playlists. */
+    @SerializedName("url_resolved") val urlResolved: String? = null
+) {
+    /** Prefer the directly playable stream URL when the database resolved one. */
+    val streamUrl: String get() = urlResolved?.takeIf { it.isNotBlank() } ?: url
+}
