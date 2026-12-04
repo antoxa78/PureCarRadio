@@ -158,9 +158,12 @@ class PlaybackService : MediaLibraryService() {
     private fun currentBitrateFilters(): Set<BitrateFilter> =
         readBitrateFilters(getSharedPreferences("pure_radio_prefs", MODE_PRIVATE))
 
-    /** Cache key that changes with the phone's bitrate selection, invalidating stale lists. */
-    private fun browseCacheKey(parentId: String, filters: Set<BitrateFilter>): String =
-        "$parentId|bitrates:${bitrateFilterKey(filters)}"
+    /** Cache key that changes with the phone's bitrate and hide-broken selection. */
+    private fun browseCacheKey(parentId: String, filters: Set<BitrateFilter>): String {
+        val hideBroken = getSharedPreferences("pure_radio_prefs", MODE_PRIVATE)
+            .getBoolean("hide_broken", true)
+        return "$parentId|bitrates:${bitrateFilterKey(filters)}|hideBroken:$hideBroken"
+    }
 
     private fun isFilterableParent(parentId: String): Boolean =
         parentId == "popular" ||
@@ -176,14 +179,16 @@ class PlaybackService : MediaLibraryService() {
         matchesBitrateFilter(it, filters)
     }
 
-    /** Search the station database, applying the phone's bitrate selection. */
-    private suspend fun fetchSearchResults(
+    private data class SearchPage(val filtered: List<Station>, val rawCount: Int)
+
+    /** Search one database page, applying the phone's bitrate selection. */
+    private suspend fun fetchSearchPage(
         query: String,
         limit: Int,
         offset: Int,
         hideBroken: Boolean,
         filters: Set<BitrateFilter>
-    ): List<Station> = coroutineScope {
+    ): SearchPage = coroutineScope {
         val main = async {
             repository.searchStations(query = query, limit = limit, offset = offset, hideBroken = hideBroken)
         }
@@ -198,8 +203,17 @@ class PlaybackService : MediaLibraryService() {
         } else null
         val stations = (main.await() + (flac?.await() ?: emptyList()))
             .distinctBy { it.stationUuid }
-        filterStations(stations, filters)
+        SearchPage(filterStations(stations, filters), stations.size)
     }
+
+    /** Search the station database, applying the phone's bitrate selection. */
+    private suspend fun fetchSearchResults(
+        query: String,
+        limit: Int,
+        offset: Int,
+        hideBroken: Boolean,
+        filters: Set<BitrateFilter>
+    ): List<Station> = fetchSearchPage(query, limit, offset, hideBroken, filters).filtered
 
     private data class VoiceSearchResult(
         val query: String,
@@ -685,11 +699,22 @@ class PlaybackService : MediaLibraryService() {
                     }
                     "home_screen" -> {
                         var visibleGenres = prefs.getStringSet("visible_genres", emptySet()) ?: emptySet()
-                        // Only fall back to the default genre set before the user has ever touched
-                        // their home genre selection (mirrors MainViewModel.loadVisibleGenres()).
-                        // Otherwise a deliberately emptied selection would keep reappearing here.
-                        if (visibleGenres.isEmpty() && prefs.getLong("last_db_update", 0) == 0L) {
-                            visibleGenres = setOf("rock", "pop", "jazz", "electronic", "news", "classical")
+                        if (!prefs.getBoolean("home_genres_initialized", false)) {
+                            if (prefs.contains("visible_genres")) {
+                                // The key exists even when the user emptied the selection.
+                                prefs.edit().putBoolean("home_genres_initialized", true).apply()
+                            } else if (prefs.getLong("last_db_update", 0) == 0L) {
+                                // First launch: persist the starter genres so they don't
+                                // disappear after the first database update.
+                                visibleGenres = setOf("rock", "pop", "jazz", "electronic", "news", "classical")
+                                prefs.edit()
+                                    .putStringSet("visible_genres", visibleGenres)
+                                    .putBoolean("home_genres_initialized", true)
+                                    .apply()
+                            } else {
+                                // Existing install with a deliberately emptied Home selection.
+                                prefs.edit().putBoolean("home_genres_initialized", true).apply()
+                            }
                         }
                         val visibleCountries = prefs.getStringSet("visible_countries", emptySet()) ?: emptySet()
                         if (visibleGenres.isEmpty() && visibleCountries.isEmpty()) {
@@ -1090,22 +1115,34 @@ class PlaybackService : MediaLibraryService() {
                                 )
                             } else {
                                 // Page over the filtered result set, not over raw database
-                                // pages, so a page can't turn empty just because the filter
-                                // removed every station on it.
-                                val window = ((safePage.toLong() + 1L) * safePageSize)
-                                    .coerceAtMost(500L)
+                                // pages, so a filter that hides most stations can't make a
+                                // page look empty before the real results are exhausted.
+                                val needed = ((safePage.toLong() + 1L) * safePageSize)
+                                    .coerceAtMost(2000L)
                                     .toInt()
-                                val filtered = fetchSearchResults(
-                                    query = query,
-                                    limit = window,
-                                    offset = 0,
-                                    hideBroken = hideBroken,
-                                    filters = filters
-                                )
+                                val collected = mutableListOf<Station>()
+                                val seen = mutableSetOf<String>()
+                                var rawOffset = 0
+                                var rawFetched = 0
+                                while (collected.size < needed && rawFetched < 2000) {
+                                    val result = fetchSearchPage(
+                                        query = query,
+                                        limit = 300,
+                                        offset = rawOffset,
+                                        hideBroken = hideBroken,
+                                        filters = filters
+                                    )
+                                    if (result.rawCount == 0) break
+                                    result.filtered.forEach { station ->
+                                        if (seen.add(station.stationUuid)) collected.add(station)
+                                    }
+                                    rawFetched += result.rawCount
+                                    rawOffset += 300
+                                }
                                 val from = (safePage.toLong() * safePageSize)
                                     .coerceAtMost(Int.MAX_VALUE.toLong())
                                     .toInt()
-                                filtered.drop(from).take(safePageSize)
+                                collected.drop(from).take(safePageSize)
                             }
                         } ?: emptyList()
                         val items = stations.map { createPlayableItem(it, parentId = "search_$query") }
@@ -1176,7 +1213,13 @@ class PlaybackService : MediaLibraryService() {
                                     serviceScope.launch(Dispatchers.Main) {
                                         mediaSession.player.stop()
                                         mediaSession.player.clearMediaItems()
-                                        mediaSession.player.setMediaItems(cachedItems.map { createPlaybackItemFromBrowseItem(it) }, index, 0L)
+                                        mediaSession.player.setMediaItems(
+                                            cachedItems.mapIndexed { itemIndex, item ->
+                                                createPlaybackItemFromBrowseItem(item, keepArtwork = itemIndex == index)
+                                            },
+                                            index,
+                                            0L
+                                        )
                                         mediaSession.player.prepare()
                                         mediaSession.player.play()
                                     }
@@ -1270,11 +1313,15 @@ class PlaybackService : MediaLibraryService() {
 
                             if (playableSiblings.isNotEmpty()) {
                                 // Create items for siblings, preserving the contextual ID
-                                val items = playableSiblings.map { createPlayableItem(it, parentId = parentId, forPlayback = true) }
+                                val items = playableSiblings.map { createPlayableItem(it, parentId = parentId, forPlayback = true) }.toMutableList()
 
                                 // Find the index of the requested item
                                 val index = playableSiblings.indexOfFirst { it.stationUuid == stationUuid }
                                 if (index != -1) {
+                                    // Only the current item gets the embedded fallback icon;
+                                    // duplicating it across a long playlist is unnecessarily
+                                    // large for the session binder transaction.
+                                    items[index] = withFallbackArtwork(items[index])
                                     // Set the index in the player session
                                     serviceScope.launch(Dispatchers.Main) {
                                         mediaSession.player.stop()
@@ -1295,7 +1342,8 @@ class PlaybackService : MediaLibraryService() {
 
                     mediaItems.map { item ->
                         if (item.requestMetadata.mediaUri != null || item.localConfiguration?.uri != null) {
-                            createPlaybackItemFromBrowseItem(item)
+                            val playbackItem = createPlaybackItemFromBrowseItem(item)
+                            if (mediaItems.size == 1) withFallbackArtwork(playbackItem) else playbackItem
                         } else {
                             val realId = if (item.mediaId.contains("|station:")) 
                                 item.mediaId.split("|")[1].removePrefix("station:") 
@@ -1488,7 +1536,11 @@ class PlaybackService : MediaLibraryService() {
         // cannot resolve android.resource URIs.
         val stationArtworkUrl = MediaUtils.getStationArtworkUrl(station.favicon, null)
         val artworkUri = stationArtworkUrl?.let { Uri.parse(it) }
-        val appIconBytes = if (artworkUri == null) getAppIconArtworkBytes() else null
+        // Browse items need embedded artwork because car UIs can't resolve
+        // android.resource URIs. Playback items don't: the session's bitmap loader
+        // supplies the app icon for the current item, avoiding large per-item
+        // artwork blobs in the playlist metadata.
+        val appIconBytes = if (artworkUri == null && !forPlayback) getAppIconArtworkBytes() else null
 
         val isHlsStream = isHls
                 || station.streamUrl.lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
@@ -1535,9 +1587,28 @@ class PlaybackService : MediaLibraryService() {
         return builder.build()
     }
 
-    private fun createPlaybackItemFromBrowseItem(item: MediaItem): MediaItem {
+    private fun withFallbackArtwork(item: MediaItem): MediaItem {
+        val metadata = item.mediaMetadata
+        if (metadata.artworkData != null || metadata.artworkUri != null) return item
+        val appIconBytes = getAppIconArtworkBytes() ?: return item
         return item.buildUpon()
-            .setMediaMetadata(item.mediaMetadata.buildUpon().setTitle(null).build())
+            .setMediaMetadata(
+                metadata.buildUpon()
+                    .setArtworkData(appIconBytes, MediaMetadata.PICTURE_TYPE_OTHER)
+                    .build()
+            )
+            .build()
+    }
+
+    private fun createPlaybackItemFromBrowseItem(item: MediaItem, keepArtwork: Boolean = false): MediaItem {
+        val metadataBuilder = item.mediaMetadata.buildUpon().setTitle(null)
+        if (!keepArtwork) {
+            // Drop the embedded icon; the session bitmap loader provides the
+            // fallback artwork for the current item.
+            metadataBuilder.setArtworkData(null, null)
+        }
+        return item.buildUpon()
+            .setMediaMetadata(metadataBuilder.build())
             .build()
     }
 

@@ -623,6 +623,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<*>? = null
 
     private fun reinitializePlayer() {
+        val stationToRestore = _currentStation.value
+        val resumePlayback = _isPlaying.value || player?.isPlaying == true || player?.playWhenReady == true
         player?.release()
         player = null
         controllerFuture?.cancel(true)
@@ -634,6 +636,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             delay(300)
             initializePlayer()
+            if (stationToRestore != null) {
+                var waited = 0
+                while (player == null && waited < 100) {
+                    delay(100)
+                    waited++
+                }
+                if (player != null) {
+                    playStation(stationToRestore, autoPlay = resumePlayback)
+                }
+            }
         }
     }
 
@@ -1140,15 +1152,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun loadVisibleGenres(): Set<String> {
+        val initialized = prefs.getBoolean("home_genres_initialized", false)
+        val hasSavedGenres = prefs.contains("visible_genres")
         val genres = prefs.getStringSet("visible_genres", emptySet()) ?: emptySet()
-        if (genres.isEmpty() && prefs.getLong("last_db_update", 0) == 0L) {
-            return setOf("rock", "pop", "jazz", "electronic", "news", "classical")
+        if (initialized) return genres
+        if (hasSavedGenres) {
+            // The key exists even when the user emptied the selection deliberately.
+            prefs.edit().putBoolean("home_genres_initialized", true).apply()
+            return genres
         }
-        return genres
+        return if (prefs.getLong("last_db_update", 0) == 0L) {
+            // First launch: store the starter set so it survives the first database
+            // update instead of silently disappearing on the next app start.
+            val defaults = setOf("rock", "pop", "jazz", "electronic", "news", "classical")
+            prefs.edit()
+                .putStringSet("visible_genres", defaults)
+                .putBoolean("home_genres_initialized", true)
+                .apply()
+            defaults
+        } else {
+            // Existing install with no saved selection: keep the top-stations Home.
+            prefs.edit().putBoolean("home_genres_initialized", true).apply()
+            emptySet()
+        }
     }
 
     private fun saveVisibleGenres(genres: Set<String>) {
-        prefs.edit().putStringSet("visible_genres", genres).apply()
+        prefs.edit()
+            .putStringSet("visible_genres", genres)
+            .putBoolean("home_genres_initialized", true)
+            .apply()
     }
 
     private fun loadVisibleCountries(): Set<String> {
@@ -1577,13 +1610,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Fetches one station page with the same FLAC merge used by every screen.
+     * Radio Browser's regular queries can miss stations whose lossless nature is
+     * only visible through the "flac" tag, so the Lossless chip needs both lists.
+     */
+    private suspend fun searchStationsWithFlac(
+        query: String? = null,
+        tag: String? = null,
+        country: String? = null,
+        offset: Int = 0,
+        hideBroken: Boolean
+    ): List<Station> {
+        val main = repository.searchStations(
+            query = query,
+            tag = tag,
+            country = country,
+            limit = 100,
+            offset = offset,
+            hideBroken = hideBroken
+        )
+        if (!_selectedBitrates.value.contains(BitrateFilter.FLAC)) return main
+        val flac = repository.searchStations(
+            query = query ?: tag,
+            tag = "flac",
+            country = country,
+            limit = 100,
+            offset = offset,
+            hideBroken = hideBroken
+        )
+        return (main + flac).distinctBy { it.stationUuid }
+    }
+
     private fun loadPopularStations() {
         startStationsLoad {
             _isLoading.value = true
             _stationOffset.value = 0
             _hasMoreStations.value = true
             try {
-                val stations = repository.searchStations(limit = 100, offset = 0, hideBroken = _hideBrokenStations.value)
+                val stations = searchStationsWithFlac(hideBroken = _hideBrokenStations.value)
                 _hasMoreStations.value = stations.size >= 100
                 updateStations(stations)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1609,30 +1674,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val hideBroken = _hideBrokenStations.value
                 val newStations = when (_selectedNavItem.value) {
                     NavigationItem.Popular -> {
-                        repository.searchStations(limit = 100, offset = newOffset, hideBroken = hideBroken)
+                        searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
                     }
                     NavigationItem.Home, NavigationItem.Genres -> {
                         val tag = _selectedTag.value
                         val country = _selectedCountry.value
                         when {
-                            tag != null -> repository.searchStations(tag = tag.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
-                            country != null -> repository.searchStations(country = country.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
-                            else -> repository.searchStations(limit = 100, offset = newOffset, hideBroken = hideBroken)
+                            tag != null -> searchStationsWithFlac(tag = tag.name, offset = newOffset, hideBroken = hideBroken)
+                            country != null -> searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
+                            else -> searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
                         }
                     }
                     NavigationItem.Countries -> {
                         val country = _selectedCountry.value
                         if (country != null) {
-                            repository.searchStations(country = country.name, limit = 100, offset = newOffset, hideBroken = hideBroken)
+                            searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
                         } else emptyList()
                     }
                     NavigationItem.Search -> {
                         val query = _searchQuery.value
                         if (query.isNotEmpty()) {
                             if (_searchMode.value == SearchMode.Name) {
-                                repository.searchStations(query = query, limit = 100, offset = newOffset, hideBroken = hideBroken)
+                                searchStationsWithFlac(query = query, offset = newOffset, hideBroken = hideBroken)
                             } else {
-                                repository.searchStations(tag = query, limit = 100, offset = newOffset, hideBroken = hideBroken)
+                                searchStationsWithFlac(tag = query, offset = newOffset, hideBroken = hideBroken)
                             }
                         } else emptyList()
                     }
@@ -2120,15 +2185,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startStationsLoad {
             _isLoading.value = true
             try {
-                val isFlacFilter = _selectedBitrates.value.contains(BitrateFilter.FLAC)
-                val stations = repository.searchStations(tag = tag.name, limit = 100, hideBroken = _hideBrokenStations.value)
+                val stations = searchStationsWithFlac(tag = tag.name, hideBroken = _hideBrokenStations.value)
                 _hasMoreStations.value = stations.size >= 100
-                if (isFlacFilter) {
-                    val flacStations = repository.searchStations(tag = "flac", query = tag.name, limit = 100, hideBroken = _hideBrokenStations.value)
-                    updateStations((stations + flacStations).distinctBy { it.stationUuid })
-                } else {
-                    updateStations(stations)
-                }
+                updateStations(stations)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2159,15 +2218,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startStationsLoad {
             _isLoading.value = true
             try {
-                val isFlacFilter = _selectedBitrates.value.contains(BitrateFilter.FLAC)
-                val stations = repository.searchStations(country = country.name, limit = 100, hideBroken = _hideBrokenStations.value)
+                val stations = searchStationsWithFlac(country = country.name, hideBroken = _hideBrokenStations.value)
                 _hasMoreStations.value = stations.size >= 100
-                if (isFlacFilter) {
-                    val flacStations = repository.searchStations(tag = "flac", country = country.name, limit = 100, hideBroken = _hideBrokenStations.value)
-                    updateStations((stations + flacStations).distinctBy { it.stationUuid })
-                } else {
-                    updateStations(stations)
-                }
+                updateStations(stations)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2309,7 +2362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     @OptIn(UnstableApi::class)
-    fun playStation(station: Station, playlist: List<Station>? = null) {
+    fun playStation(station: Station, playlist: List<Station>? = null, autoPlay: Boolean = true) {
         consecutiveErrors = 0
         var finalStation = station
         
@@ -2340,10 +2393,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _mediaMetadata.value = null
         _audioFormat.value = null
 
-        // When a station has no favicon, embed the app icon as artwork data:
-        // car displays cannot resolve android.resource URIs from the app.
+        // The media session's bitmap loader supplies the app-icon fallback for the
+        // current item; do not embed a full-size icon in every playlist item.
         val appIconBytes = MediaUtils.getAppIconArtworkBytes(getApplication())
-
         fun getResolvedArtworkUri(s: Station): android.net.Uri? {
             return MediaUtils.getStationArtworkUrl(s.favicon, null)?.let { android.net.Uri.parse(it) }
         }
@@ -2373,8 +2425,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .setMediaType(androidx.media3.common.MediaMetadata.MEDIA_TYPE_RADIO_STATION)
                     if (artUri != null) {
                         metaBuilder.setArtworkUri(artUri)
-                    } else if (appIconBytes != null) {
-                        metaBuilder.setArtworkData(appIconBytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_OTHER)
                     }
 
                     val builder = MediaItem.Builder()
@@ -2389,8 +2439,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         builder.setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8)
                     }
                     builder.build()
-                }
+                }.toMutableList()
                 val startIndex = playlist.indexOfFirst { it.stationUuid == finalStation.stationUuid }.coerceAtLeast(0)
+                if (appIconBytes != null &&
+                    mediaItems[startIndex].mediaMetadata.artworkUri == null &&
+                    mediaItems[startIndex].mediaMetadata.artworkData == null
+                ) {
+                    mediaItems[startIndex] = mediaItems[startIndex].buildUpon()
+                        .setMediaMetadata(
+                            mediaItems[startIndex].mediaMetadata.buildUpon()
+                                .setArtworkData(appIconBytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_OTHER)
+                                .build()
+                        )
+                        .build()
+                }
                 it.setMediaItems(mediaItems, startIndex, 0L)
             } else {
                 val sJson = com.google.gson.Gson().toJson(finalStation)
@@ -2431,9 +2493,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.setMediaItem(mediaItemBuilder.build())
             }
 
+            if (!autoPlay) it.pause()
             it.prepare()
-            it.play()
-            _isPlaying.value = true
+            if (autoPlay) {
+                it.play()
+                _isPlaying.value = true
+            } else {
+                _isPlaying.value = false
+            }
         }
     }
 
@@ -2511,12 +2578,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         
         searchRequestJob = viewModelScope.launch {
             try {
-                val results = repository.searchStations(query = query, hideBroken = _hideBrokenStations.value)
-                val finalResults = if (_selectedBitrates.value.contains(BitrateFilter.FLAC)) {
-                    val flacResults = repository.searchStations(query = query, tag = "flac", hideBroken = _hideBrokenStations.value)
-                    (results + flacResults).distinctBy { it.stationUuid }
-                } else results
-                val rankedResults = VoiceQuery.rank(finalResults, query)
+                val results = searchStationsWithFlac(query = query, hideBroken = _hideBrokenStations.value)
+                val rankedResults = VoiceQuery.rank(results, query)
                 _hasMoreStations.value = rankedResults.size >= 100
                 updateStations(rankedResults)
             } catch (e: kotlinx.coroutines.CancellationException) {

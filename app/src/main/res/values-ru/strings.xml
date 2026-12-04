@@ -233,7 +233,15 @@
     <string name="last_update_format">Последнее: %1$s • станций: %2$s</string>
     <string name="last_update_never">Никогда</string>
     <string name="paused_state">Пауза</string>
+    <string name="paused_state_format">Пауза • %s</string>
     <string name="playing_state_format">Играет • %s</string>
+    <string name="live_label">В ЭФИРЕ</string>
+    <string name="buffer_seconds">Буфер %d с</string>
+    <string name="folder_label">Папка</string>
+    <string name="about_tagline">Премиальный ретро-опыт</string>
+    <string name="about_build_format">Сборка: %1$s • v%2$s</string>
+    <string name="pip_open">Открыть приложение</string>
+    <string name="pip_stop">Остановить радио</string>
     <string name="screensaver_status_disabled">Отключена</string>
     <string name="screensaver_status_enabled">Включена (%d мин)</string>
     <string name="sort_count">Количество</string>

@@ -229,7 +229,15 @@
     <string name="last_update_format">אחרון: %1$s • %2$s תחנות</string>
     <string name="last_update_never">מעולם לא</string>
     <string name="paused_state">מושהה</string>
+    <string name="paused_state_format">מושהה • %s</string>
     <string name="playing_state_format">מנגן • %s</string>
+    <string name="live_label">שידור חי</string>
+    <string name="buffer_seconds">חוצץ %d שנ׳</string>
+    <string name="folder_label">תיקייה</string>
+    <string name="about_tagline">חוויית רטרו פרימיום</string>
+    <string name="about_build_format">בנייה: %1$s • v%2$s</string>
+    <string name="pip_open">פתח את האפליקציה</string>
+    <string name="pip_stop">עצור רדיו</string>
     <string name="screensaver_status_disabled">מושבת</string>
     <string name="screensaver_status_enabled">מופעל (%d דקות)</string>
     <string name="sort_count">כמות</string>

@@ -185,6 +185,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.NavigationDrawer
 import androidx.tv.material3.NavigationDrawerItem
 import androidx.annotation.OptIn
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.rememberDrawerState
 import androidx.tv.material3.Surface
@@ -196,6 +197,7 @@ import com.toxa.pureradio.R
 import com.toxa.pureradio.data.model.Station
 import com.toxa.pureradio.network.Country
 import com.toxa.pureradio.network.Tag
+import com.toxa.pureradio.ui.MediaUtils
 import com.toxa.pureradio.ui.theme.PureRadioTheme
 import com.toxa.pureradio.ui.PhoneMainScreen
 import com.toxa.pureradio.ui.PhoneNowPlayingBar
@@ -308,6 +310,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        lifecycleScope.launch {
+            viewModel.isPlaying.collect { updatePipParams() }
+        }
     }
 
     override fun onDestroy() {
@@ -317,66 +323,84 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        updatePipParams()
+        updatePipParams(enter = true)
     }
 
-    private fun updatePipParams() {
-        if (viewModel.isPlaying.value) {
-            val station = viewModel.currentStation.value ?: return
-            val metadata = viewModel.mediaMetadata.value
-
-            val stopIntent = PendingIntent.getBroadcast(
-                this,
-                1,
-                Intent("ACTION_STOP_RADIO"),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            val stopAction = RemoteAction(
-                Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
-                "Close",
-                "Stop Radio",
-                stopIntent
-            )
-
-            val openIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE
-            )
-            val openAction = RemoteAction(
-                Icon.createWithResource(this, android.R.drawable.ic_menu_revert),
-                "Open",
-                "Open App",
-                openIntent
-            )
-
-            val builder = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(239, 100))
-                .setActions(listOf(openAction, stopAction))
-
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                builder.setAutoEnterEnabled(true)
-                val sourceRect = android.graphics.Rect()
-                window.decorView.getGlobalVisibleRect(sourceRect)
-                if (!sourceRect.isEmpty) builder.setSourceRectHint(sourceRect)
+    private fun updatePipParams(enter: Boolean = false) {
+        val playing = viewModel.isPlaying.value
+        val station = viewModel.currentStation.value
+        if (!playing || station == null) {
+            // Make sure stale auto-enter settings can't put a stopped app into PiP.
+            if (!isInPictureInPictureMode &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+            ) {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAutoEnterEnabled(false)
+                        .build()
+                )
             }
+            return
+        }
 
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                val title = metadata?.let { 
-                    if (!it.title.isNullOrEmpty()) it.title.toString()
-                    else if (!it.displayTitle.isNullOrEmpty()) it.displayTitle.toString()
-                    else null
-                } ?: station.name
-                builder.setTitle(title)
-                builder.setSubtitle(station.name)
-            }
+        val metadata = viewModel.mediaMetadata.value
 
-            val params = builder.build()
-            setPictureInPictureParams(params)
+        val stopIntent = PendingIntent.getBroadcast(
+            this,
+            1,
+            Intent("ACTION_STOP_RADIO"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopLabel = getString(R.string.close_desc)
+        val stopAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+            stopLabel,
+            getString(R.string.pip_stop),
+            stopIntent
+        )
 
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                 enterPictureInPictureMode(params)
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val openLabel = getString(R.string.pip_open)
+        val openAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_menu_revert),
+            openLabel,
+            openLabel,
+            openIntent
+        )
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(239, 100))
+            .setActions(listOf(openAction, stopAction))
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(true)
+            val sourceRect = android.graphics.Rect()
+            window.decorView.getGlobalVisibleRect(sourceRect)
+            if (!sourceRect.isEmpty) builder.setSourceRectHint(sourceRect)
+        }
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val title = metadata?.let {
+                if (!it.title.isNullOrEmpty()) it.title.toString()
+                else if (!it.displayTitle.isNullOrEmpty()) it.displayTitle.toString()
+                else null
+            } ?: station.name
+            builder.setTitle(title)
+            builder.setSubtitle(station.name)
+        }
+
+        val params = builder.build()
+        setPictureInPictureParams(params)
+
+        if (enter) {
+            try {
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {
             }
         }
     }
@@ -396,6 +420,11 @@ class MainActivity : ComponentActivity() {
 fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel) {
     if (showSplash) {
         SplashScreen()
+        return
+    }
+
+    if (isPip) {
+        PhonePipContent(viewModel)
         return
     }
 
@@ -490,6 +519,71 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
                 }
             }
         )
+    }
+}
+
+@Composable
+fun PhonePipContent(viewModel: MainViewModel) {
+    val station by viewModel.currentStation.collectAsState()
+    val isPlaying by viewModel.isPlaying.collectAsState()
+    val metadata by viewModel.mediaMetadata.collectAsState()
+
+    val current = station
+    if (current == null) {
+        PhoneSurface(modifier = Modifier.fillMaxSize(), color = PhoneMaterialTheme.colorScheme.surfaceContainerHigh) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                PhoneText("PURE RADIO", style = PhoneMaterialTheme.typography.titleSmall)
+            }
+        }
+        return
+    }
+
+    val title = metadata?.let {
+        if (!it.title.isNullOrEmpty()) it.title.toString()
+        else if (!it.displayTitle.isNullOrEmpty()) it.displayTitle.toString()
+        else null
+    } ?: current.name
+
+    PhoneSurface(modifier = Modifier.fillMaxSize(), color = PhoneMaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = metadata?.artworkUri
+                    ?: MediaUtils.getStationArtworkUrl(current.favicon, current.countryCode)
+                    ?: R.drawable.ic_radio_logo,
+                contentDescription = null,
+                modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)),
+                contentScale = ContentScale.Fit
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                PhoneText(
+                    text = title,
+                    style = PhoneMaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                PhoneText(
+                    text = current.name,
+                    style = PhoneMaterialTheme.typography.bodySmall,
+                    color = PhoneMaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = { viewModel.togglePlayPause() }, modifier = Modifier.size(40.dp)) {
+                PhoneIcon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = PhoneMaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(onClick = { viewModel.playNext() }, modifier = Modifier.size(40.dp)) {
+                PhoneIcon(Icons.Default.SkipNext, contentDescription = null)
+            }
+        }
     }
 }
 

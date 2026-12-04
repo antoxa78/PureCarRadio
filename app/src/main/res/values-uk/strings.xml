@@ -229,7 +229,15 @@
     <string name="last_update_format">Останнє: %1$s • станцій: %2$s</string>
     <string name="last_update_never">Ніколи</string>
     <string name="paused_state">Пауза</string>
+    <string name="paused_state_format">Пауза • %s</string>
     <string name="playing_state_format">Відтворюється • %s</string>
+    <string name="live_label">В ЕФІРІ</string>
+    <string name="buffer_seconds">Буфер %d с</string>
+    <string name="folder_label">Тека</string>
+    <string name="about_tagline">Преміальний ретро-досвід</string>
+    <string name="about_build_format">Збірка: %1$s • v%2$s</string>
+    <string name="pip_open">Відкрити застосунок</string>
+    <string name="pip_stop">Зупинити радіо</string>
     <string name="screensaver_status_disabled">Вимкнено</string>
     <string name="screensaver_status_enabled">Увімкнено (%d хв)</string>
     <string name="sort_count">Кількість</string>

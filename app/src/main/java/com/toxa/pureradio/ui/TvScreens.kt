@@ -1450,7 +1450,15 @@ fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmatio
         item {
             ListItem(selected = false, onClick = { viewModel.updateDatabase() },
                 headlineContent = { Text(stringResource(R.string.database_refresh)) },
-                supportingContent = { val dateStr = if (lastUpdate > 0) SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(lastUpdate)) else "Never"; Text("Last synced: $dateStr \u2022 ${serverStats?.stations ?: "..."} Stations available") },
+                supportingContent = {
+                    val dateStr = if (lastUpdate > 0) {
+                        SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault()).format(Date(lastUpdate))
+                    } else {
+                        stringResource(R.string.last_update_never)
+                    }
+                    val count = serverStats?.stations?.toString() ?: "…"
+                    Text(stringResource(R.string.last_update_format, dateStr, count))
+                },
                 leadingContent = { Icon(Icons.Default.Radio, contentDescription = null) },
                 trailingContent = { Icon(Icons.Default.History, contentDescription = null) })
             Spacer(modifier = Modifier.height(16.dp))
@@ -1489,9 +1497,9 @@ fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmatio
                         Icon(Icons.Default.Radio, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.height(16.dp))
                         Text("PURE RADIO TV", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
-                        Text("A Premium Retro Experience", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+                        Text(stringResource(R.string.about_tagline), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
                         Spacer(modifier = Modifier.height(16.dp))
-                        Text("Build: ${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(BuildConfig.BUILD_TIME))} \u2022 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                        Text(stringResource(R.string.about_build_format, SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(BuildConfig.BUILD_TIME)), BuildConfig.VERSION_NAME), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                     }
                 }
             }
@@ -1817,7 +1825,7 @@ fun TvScreensaver(viewModel: MainViewModel) {
                             Text(text = mediaMetadata?.artist.toString(), style = MaterialTheme.typography.headlineMedium, color = Color.Gray, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
                         }
                         val timeStr = String.format(Locale.getDefault(), "%02d:%02d", (playbackTime / 1000) / 60, (playbackTime / 1000) % 60)
-                        Text(text = if (isPlaying) "Playing \u2022 $timeStr" else "Paused \u2022 $timeStr", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), modifier = Modifier.padding(top = 8.dp))
+                        Text(text = stringResource(if (isPlaying) R.string.playing_state_format else R.string.paused_state_format, timeStr), style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), modifier = Modifier.padding(top = 8.dp))
                         Spacer(modifier = Modifier.height(24.dp))
                         WaveformAnalyzer(isPlaying = isPlaying, type = waveformType)
                     }
@@ -1867,7 +1875,7 @@ fun TvFilePicker(
                         ListItem(selected = false, onClick = { if (file.isDirectory) onNavigate(file) else onSelected(file) }, enabled = true,
                             headlineContent = { Text(file.name, fontWeight = if (file.isDirectory) FontWeight.Bold else FontWeight.Normal) },
                             leadingContent = { Icon(if (file.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null, tint = if (file.isDirectory) folderIconColor else if (isPlaylist) MaterialTheme.colorScheme.primary else Color.Gray) },
-                            supportingContent = { if (file.isDirectory) Text("Folder") else { val size = file.length(); Text(if (size > 1024 * 1024) "${size / (1024 * 1024)} MB" else "${size / 1024} KB") } }
+                            supportingContent = { if (file.isDirectory) Text(stringResource(R.string.folder_label)) else { val size = file.length(); Text(if (size > 1024 * 1024) "${size / (1024 * 1024)} MB" else "${size / 1024} KB") } }
                         )
                     }
                 }

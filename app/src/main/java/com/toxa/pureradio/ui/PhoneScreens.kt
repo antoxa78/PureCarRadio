@@ -2749,7 +2749,7 @@ private fun LivePill() {
                     .background(MaterialTheme.colorScheme.error, CircleShape)
             )
             Spacer(modifier = Modifier.width(5.dp))
-            Text("LIVE", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.sp)
+            Text(stringResource(R.string.live_label), style = MaterialTheme.typography.labelSmall, letterSpacing = 1.sp)
         }
     }
 }
@@ -2816,7 +2816,7 @@ private fun PlaybackProgressSection(
             Spacer(modifier = Modifier.weight(1f))
             if (isLive && showBufferLabel) {
                 Text(
-                    text = "Buffer ${bufferedPosition / 1000}s",
+                    text = stringResource(R.string.buffer_seconds, bufferedPosition / 1000),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3327,7 +3327,7 @@ fun PhoneFilePicker(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("File:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(stringResource(R.string.file_picker_file_label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text(state.suggestedFileName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                             }
                             Button(onClick = { onSelected(File(state.currentPath)) }) {

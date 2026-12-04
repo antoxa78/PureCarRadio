@@ -211,6 +211,14 @@
     <!-- Playing state -->
     <string name="playing_state_format">Playing • %s</string>
     <string name="paused_state">Paused</string>
+    <string name="paused_state_format">Paused • %s</string>
+    <string name="live_label">LIVE</string>
+    <string name="buffer_seconds">Buffer %ds</string>
+    <string name="folder_label">Folder</string>
+    <string name="about_tagline">A Premium Retro Experience</string>
+    <string name="about_build_format">Build: %1$s • v%2$s</string>
+    <string name="pip_open">Open App</string>
+    <string name="pip_stop">Stop Radio</string>
 
     <!-- Settings: current value labels -->
     <string name="current_value">Current: %s</string>
