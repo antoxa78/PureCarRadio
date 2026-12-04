@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.11.0] - 2026-12-04
+
+### Security
+- **New release signing key**: the previous keystore and signing properties were exposed in the repository. This release is signed with a new key, so an existing installation must be uninstalled before installing it.
+
+### Fixed
+- **Car Home category**: no longer empty when no genres/countries are pinned; it falls back to the top-stations list like the phone Home screen.
+- **Car browsing**: genre/country folders, car resume playlists, hide-broken cache invalidation, minimum tag filtering and filtered search pagination were corrected.
+- **Playback reliability**: stations now prefer Radio Browser's resolved stream URL (`url_resolved`), the ExoPlayer is released with the service, error retries are cancelled when paused, and Audio Passthrough restores the current station and play state.
+- **Lossless/FLAC filtering**: Popular and every "Load more" path now merge the extra FLAC results consistently.
+- **Search races**: pending/in-flight searches are cancelled when the query or screen changes, so stale results can no longer overwrite the current list.
+- **Recently played / favourites**: metadata refreshes no longer delete imported stations or overwrite favourites added/removed during the refresh.
+- **Database refresh**: a failed tags/countries request keeps the cached lists instead of emptying the Genres/Countries screens.
+- **Picture-in-Picture**: works on Android 10/11, uses a compact player layout on phones, and no longer auto-enters after playback stops.
+- **Media-session size**: app-icon artwork is only attached to the current playlist item, not every station.
+- **Localization**: remaining hardcoded TV/player labels are now translated into Russian, Ukrainian and Hebrew.
+
+### Changed
+- **Version bump**: `versionCode` 41 → 42, `versionName` 1.10.0 → 1.11.0.
+
 ## [1.10.0] - 2026-11-06
 
 ### Added
