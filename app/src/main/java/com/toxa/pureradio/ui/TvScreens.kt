@@ -326,16 +326,23 @@ fun TvMainScreen(viewModel: MainViewModel) {
     val audioFormat by viewModel.audioFormat.collectAsState()
     val filePickerState by viewModel.filePickerState.collectAsState()
     val pendingImportStations by viewModel.pendingImportStations.collectAsState()
+    val pendingBackupRestore by viewModel.pendingBackupRestore.collectAsState()
     val quitConfirmationEnabled by viewModel.quitConfirmationEnabled.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
 
     val systemPickerUnavailable = stringResource(R.string.error_system_picker_unavailable)
     val allFilesAccessGranted = stringResource(R.string.error_all_files_access_granted)
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let { viewModel.importFavoritesFromM3u(it) }
+        uri?.let { viewModel.importDataFromUri(it) }
+    }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        uri?.let { viewModel.exportBackup(it) }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -368,6 +375,7 @@ fun TvMainScreen(viewModel: MainViewModel) {
             drawerState.setValue(androidx.tv.material3.DrawerValue.Closed)
         } else {
             when {
+                pendingBackupRestore != null -> viewModel.cancelBackupRestore()
                 pendingImportStations != null -> viewModel.cancelRestore()
                 filePickerState != null -> viewModel.closeFilePicker()
                 settingsSubMenu != null -> viewModel.setSettingsSubMenu(null)
@@ -714,8 +722,20 @@ GenreGroupGrid(
                             NavigationItem.Settings -> {
                                 TvSettingsScreen(
                                     viewModel,
-                                    onImportPlaylist = {
-                                        try { importLauncher.launch(arrayOf("*/*")) }
+                                    onBackupData = {
+                                        val fileName = viewModel.suggestedBackupFileName()
+                                        try { backupLauncher.launch(fileName) }
+                                        catch (e: Exception) {
+                                            viewModel.setError(systemPickerUnavailable)
+                                            viewModel.openFilePicker(
+                                                isExport = true,
+                                                suggestedFileName = fileName,
+                                                backupMode = true
+                                            )
+                                        }
+                                    },
+                                    onRestoreData = {
+                                        try { restoreLauncher.launch(arrayOf("*/*")) }
                                         catch (e: Exception) {
                                             viewModel.setError(systemPickerUnavailable)
                                             viewModel.openFilePicker(isExport = false)
@@ -1263,7 +1283,8 @@ fun TvBitrateFilters(
 @Composable
 fun TvSettingsScreen(
     viewModel: MainViewModel,
-    onImportPlaylist: () -> Unit,
+    onBackupData: () -> Unit,
+    onRestoreData: () -> Unit,
     onExportPlaylist: () -> Unit,
     onPermissionRequest: () -> Unit
 ) {
@@ -1307,7 +1328,7 @@ fun TvSettingsScreen(
         "DefaultCategory" -> TvDefaultCategorySettings(viewModel, defaultStartupCategory, subMenuFocusRequester)
         "AppLanguage" -> TvAppLanguageSettings(viewModel, appLanguage, subMenuFocusRequester)
         "Waveform" -> TvWaveformSettings(viewModel, waveformType, subMenuFocusRequester)
-        else -> TvSettingsMain(viewModel, appTheme, quitConfirmationEnabled, screensaverEnabled, screensaverTimeout, hideBroken, minTagFilter, autoUpdateInterval, audioPassthrough, resumeLastStation, defaultStartupCategory, serverStats, lastUpdate, onImportPlaylist, onExportPlaylist, onPermissionRequest, mainMenuFocusRequester)
+        else -> TvSettingsMain(viewModel, appTheme, quitConfirmationEnabled, screensaverEnabled, screensaverTimeout, hideBroken, minTagFilter, autoUpdateInterval, audioPassthrough, resumeLastStation, defaultStartupCategory, serverStats, lastUpdate, onBackupData, onRestoreData, onExportPlaylist, onPermissionRequest, mainMenuFocusRequester)
     }
 }
 
@@ -1347,7 +1368,7 @@ fun TvWaveformSettings(viewModel: MainViewModel, currentType: com.toxa.pureradio
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmationEnabled: Boolean, screensaverEnabled: Boolean, screensaverTimeout: Int, hideBroken: Boolean, minTagFilter: Boolean, autoUpdateInterval: Int, audioPassthrough: Boolean, resumeLastStation: Boolean, defaultStartupCategory: NavigationItem, serverStats: com.toxa.pureradio.network.ServerStats?, lastUpdate: Long, onImportPlaylist: () -> Unit, onExportPlaylist: () -> Unit, onPermissionRequest: () -> Unit, mainMenuFocusRequester: FocusRequester) {
+fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmationEnabled: Boolean, screensaverEnabled: Boolean, screensaverTimeout: Int, hideBroken: Boolean, minTagFilter: Boolean, autoUpdateInterval: Int, audioPassthrough: Boolean, resumeLastStation: Boolean, defaultStartupCategory: NavigationItem, serverStats: com.toxa.pureradio.network.ServerStats?, lastUpdate: Long, onBackupData: () -> Unit, onRestoreData: () -> Unit, onExportPlaylist: () -> Unit, onPermissionRequest: () -> Unit, mainMenuFocusRequester: FocusRequester) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 24.dp, bottom = 170.dp)
@@ -1437,12 +1458,15 @@ fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmatio
         }
         item {
             Text(stringResource(R.string.data_management).uppercase(), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(vertical = 16.dp, horizontal = 12.dp), color = MaterialTheme.colorScheme.primary)
-            ListItem(selected = false, onClick = { viewModel.openFilePicker(isExport = true, suggestedFileName = "pure_radio_favorites.m3u") },
+            ListItem(selected = false, onClick = onBackupData,
                 headlineContent = { Text(stringResource(R.string.data_backup)) }, supportingContent = { Text(stringResource(R.string.data_backup_desc)) },
                 leadingContent = { Icon(Icons.Default.CloudUpload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) })
-            ListItem(selected = false, onClick = { viewModel.openFilePicker(isExport = false) },
+            ListItem(selected = false, onClick = onRestoreData,
                 headlineContent = { Text(stringResource(R.string.data_restore)) }, supportingContent = { Text(stringResource(R.string.data_restore_desc)) },
                 leadingContent = { Icon(Icons.Default.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.primary) })
+            ListItem(selected = false, onClick = onExportPlaylist,
+                headlineContent = { Text(stringResource(R.string.data_export_playlist)) }, supportingContent = { Text(stringResource(R.string.data_export_playlist_desc)) },
+                leadingContent = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null, tint = MaterialTheme.colorScheme.primary) })
             ListItem(selected = false, onClick = onPermissionRequest,
                 headlineContent = { Text(stringResource(R.string.data_permissions)) }, supportingContent = { Text(stringResource(R.string.data_permissions_desc)) },
                 leadingContent = { Icon(Icons.Default.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary) })

@@ -29,8 +29,9 @@
     <string name="database_sync">סנכרון רקע</string>
     <string name="database_refresh">רענון מאולץ</string>
     <string name="data_management">מידע</string>
-    <string name="data_backup">גיבוי מועדפים</string>
-    <string name="data_restore">שחזור מועדפים</string>
+    <string name="data_backup">גיבוי נתוני האפליקציה</string>
+    <string name="data_restore">שחזור נתוני האפליקציה</string>
+    <string name="data_export_playlist">ייצוא פלייליסט</string>
     <string name="data_permissions">הענקת הרשאות אחסון</string>
     <string name="yes">כן</string>
     <string name="no">לא</string>
@@ -54,8 +55,9 @@
     <string name="database_min_tags_desc">הסתרת תגיות עם מעט תחנות</string>
     <string name="database_sync_desc">תדירות עדכון אוטומטי</string>
     <string name="database_refresh_desc">רענון מיידי מהשרת</string>
-    <string name="data_backup_desc">ייצוא מועדפים לקובץ</string>
-    <string name="data_restore_desc">ייבוא מועדפים מקובץ</string>
+    <string name="data_backup_desc">מועדפים והגדרות; אפשר לבחור Google Drive בבורר הקבצים</string>
+    <string name="data_restore_desc">שחזור מועדפים והגדרות מקובץ גיבוי</string>
+    <string name="data_export_playlist_desc">שמירת המועדפים כפלייליסט .m3u</string>
     <string name="data_permissions_desc">נדרש לניהול קבצים</string>
     <string name="exit_title">לצאת מהאפליקציה?</string>
     <string name="fav_add_title">להוסיף למועדפים?</string>
@@ -73,6 +75,12 @@
     <string name="restore_confirm_body">המועדפים הנוכחיים יוחלפו בקובץ.</string>
     <string name="restore_replace_btn">החלפה</string>
     <string name="restore_yes_replace">כן, להחליף</string>
+    <string name="backup_restore_title">לשחזר את נתוני האפליקציה?</string>
+    <string name="backup_restore_summary">תחנות מועדפות בגיבוי: %1$d\nנוצר: %2$s\nגרסת האפליקציה: %3$s</string>
+    <string name="backup_restore_no_favourites">לא נמצאו תחנות מועדפות בגיבוי זה.</string>
+    <string name="backup_restore_warning">המועדפים וההגדרות הנוכחיים יוחלפו.</string>
+    <string name="backup_restore_confirm">שחזור</string>
+    <string name="backup_unknown_date">תאריך לא ידוע</string>
     <string name="home_add_title_country">להוסיף ארץ לדף הבית?</string>
     <string name="home_add_title_genre">להוסיף ז\'אנר לדף הבית?</string>
     <string name="home_remove_title_country">להסיר ארץ מדף הבית?</string>
@@ -144,8 +152,8 @@
     <string name="theme_black_desc">רקע שחור טהור</string>
 
     <!-- File picker -->
-    <string name="file_picker_backup">גיבוי מועדפים</string>
-    <string name="file_picker_restore">שחזור מועדפים</string>
+    <string name="file_picker_backup">גיבוי נתוני האפליקציה</string>
+    <string name="file_picker_restore">שחזור נתוני האפליקציה</string>
     <string name="file_picker_close">סגור</string>
     <string name="file_picker_parent_dir">עבור לתיקייה אב</string>
     <string name="file_picker_save_here">שמור כאן</string>
@@ -244,4 +252,8 @@
     <string name="sort_name">שם</string>
     <string name="status_favorites_exported_to">המועדפים יוצאו אל \'%s\'</string>
     <string name="status_favorites_exported">המועדפים יוצאו בהצלחה</string>
+    <string name="status_backup_exported">הגיבוי נשמר בהצלחה</string>
+    <string name="status_backup_restored">הנתונים שוחזרו מהגיבוי</string>
+    <string name="error_invalid_backup">קובץ גיבוי Pure Radio אינו תקין</string>
+    <string name="error_backup_newer_version">הגיבוי נוצר בגרסה חדשה יותר של Pure Radio</string>
 </resources>

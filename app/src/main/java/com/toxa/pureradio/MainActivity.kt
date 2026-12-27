@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.platform.LocalContext
 import com.toxa.pureradio.ui.TvMainLayout
+import com.toxa.pureradio.ui.BackupRestoreDialog
 import com.toxa.pureradio.ui.SplashScreen
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -303,10 +304,13 @@ class MainActivity : ComponentActivity() {
             val showSplash by remember { derivedStateOf { !isInitialized || !splashElapsed } }
             val appTheme by viewModel.appTheme.collectAsState()
             PureRadioTheme(theme = appTheme) {
-                if (isTv()) {
-                    TvMainLayout(isPip, showSplash, viewModel)
-                } else {
-                    PhoneMainLayout(isPip, showSplash, viewModel)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (isTv()) {
+                        TvMainLayout(isPip, showSplash, viewModel)
+                    } else {
+                        PhoneMainLayout(isPip, showSplash, viewModel)
+                    }
+                    BackupRestoreDialog(viewModel)
                 }
             }
         }
@@ -433,6 +437,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
     val settingsSubMenu by viewModel.settingsSubMenu.collectAsState()
     val filePickerState by viewModel.filePickerState.collectAsState()
     val pendingImportStations by viewModel.pendingImportStations.collectAsState()
+    val pendingBackupRestore by viewModel.pendingBackupRestore.collectAsState()
     val selectedTag by viewModel.selectedTag.collectAsState()
     val selectedCountry by viewModel.selectedCountry.collectAsState()
     val selectedSearchTag by viewModel.selectedSearchTag.collectAsState()
@@ -442,6 +447,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
     BackHandler {
         viewModel.resetScreensaverTimer()
         when {
+            pendingBackupRestore != null -> viewModel.cancelBackupRestore()
             pendingImportStations != null -> viewModel.cancelRestore()
             filePickerState != null -> viewModel.closeFilePicker()
             settingsSubMenu != null -> viewModel.setSettingsSubMenu(null)

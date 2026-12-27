@@ -29,8 +29,9 @@
     <string name="database_sync">Фонове синхронізування</string>
     <string name="database_refresh">Примусове оновлення</string>
     <string name="data_management">Дані</string>
-    <string name="data_backup">Резервне копіювання</string>
-    <string name="data_restore">Відновлення</string>
+    <string name="data_backup">Резервна копія даних</string>
+    <string name="data_restore">Відновлення даних</string>
+    <string name="data_export_playlist">Експорт плейлиста</string>
     <string name="data_permissions">Надати доступ до файлів</string>
     <string name="yes">ТАК</string>
     <string name="no">НІ</string>
@@ -54,8 +55,9 @@
     <string name="database_min_tags_desc">Сховати теги з малим числом</string>
     <string name="database_sync_desc">Частота оновлення БД</string>
     <string name="database_refresh_desc">Примусове оновлення</string>
-    <string name="data_backup_desc">Експорт у файл</string>
-    <string name="data_restore_desc">Імпорт із файлу</string>
+    <string name="data_backup_desc">Обране й налаштування; виберіть Google Drive у файловому менеджері</string>
+    <string name="data_restore_desc">Відновити обране й налаштування з файлу</string>
+    <string name="data_export_playlist_desc">Зберегти обране як плейлист .m3u</string>
     <string name="data_permissions_desc">Потрібно для керування файлами</string>
     <string name="exit_title">Вийти з застосунку?</string>
     <string name="fav_add_title">Додати в обране?</string>
@@ -73,6 +75,12 @@
     <string name="restore_confirm_body">Поточне обране буде замінено на файл.</string>
     <string name="restore_replace_btn">ЗАМІНИТИ</string>
     <string name="restore_yes_replace">ТАК, ЗАМІНИТИ</string>
+    <string name="backup_restore_title">Відновити дані застосунку?</string>
+    <string name="backup_restore_summary">Улюблених станцій у копії: %1$d\nСтворено: %2$s\nВерсія застосунку: %3$s</string>
+    <string name="backup_restore_no_favourites">У цій резервній копії немає улюблених станцій.</string>
+    <string name="backup_restore_warning">Поточне обране й налаштування буде замінено.</string>
+    <string name="backup_restore_confirm">ВІДНОВИТИ</string>
+    <string name="backup_unknown_date">Дата невідома</string>
     <string name="home_add_title_country">Додати країну на головну?</string>
     <string name="home_add_title_genre">Додати жанр на головну?</string>
     <string name="home_remove_title_country">Прибрати країну з головної?</string>
@@ -144,8 +152,8 @@
     <string name="theme_black_desc">Чисто чорний фон</string>
 
     <!-- File picker -->
-    <string name="file_picker_backup">Резервне копіювання</string>
-    <string name="file_picker_restore">Відновлення</string>
+    <string name="file_picker_backup">Резервна копія даних</string>
+    <string name="file_picker_restore">Відновлення даних</string>
     <string name="file_picker_close">Закрити</string>
     <string name="file_picker_parent_dir">Перейти до батьківської папки</string>
     <string name="file_picker_save_here">ЗБЕРЕГТИ ТУТ</string>
@@ -244,4 +252,8 @@
     <string name="sort_name">Назва</string>
     <string name="status_favorites_exported_to">Обране експортовано до «%s»</string>
     <string name="status_favorites_exported">Обране успішно експортовано</string>
+    <string name="status_backup_exported">Резервну копію збережено</string>
+    <string name="status_backup_restored">Дані відновлено з резервної копії</string>
+    <string name="error_invalid_backup">Невірний файл резервної копії Pure Radio</string>
+    <string name="error_backup_newer_version">Резервну копію створено новішою версією Pure Radio</string>
 </resources>

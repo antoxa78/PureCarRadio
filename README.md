@@ -13,6 +13,7 @@ Pure Car Radio is a premium, retro-styled internet radio application for Android
 - **📊 Real-time Visuals**: Includes a center-weighted animated Waveform Analyzer that reacts to the music.
 - **🖼️ Screensaver Mode**: "Station Info" screensaver with live playback stats and waveform to protect car and phone displays from burn-in.
 - **⭐ Favorites & Recents**: Manage your favorite stations and quickly return to recently played ones with automatic metadata "healing".
+- **☁️ Backup & Restore**: Save favourites and app settings to a portable JSON file, including Google Drive through the system file picker.
 
 ## 🛠️ Tech Stack
 

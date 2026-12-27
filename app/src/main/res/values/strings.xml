@@ -29,8 +29,9 @@
     <string name="database_sync">Background Sync</string>
     <string name="database_refresh">Force Refresh</string>
     <string name="data_management">Data</string>
-    <string name="data_backup">Backup Favourites</string>
-    <string name="data_restore">Restore Favourites</string>
+    <string name="data_backup">Back Up App Data</string>
+    <string name="data_restore">Restore App Data</string>
+    <string name="data_export_playlist">Export M3U Playlist</string>
     <string name="data_permissions">Grant Storage Permissions</string>
     <string name="yes">YES</string>
     <string name="no">NO</string>
@@ -54,8 +55,9 @@
     <string name="database_min_tags_desc">Hide tags with fewer stations</string>
     <string name="database_sync_desc">Automatic database update frequency</string>
     <string name="database_refresh_desc">Force immediate refresh from server</string>
-    <string name="data_backup_desc">Export favorites to a file</string>
-    <string name="data_restore_desc">Import favorites from a file</string>
+    <string name="data_backup_desc">Favourites and settings; choose Google Drive in the file picker</string>
+    <string name="data_restore_desc">Restore favourites and settings from a backup file</string>
+    <string name="data_export_playlist_desc">Save favourites as an .m3u playlist</string>
     <string name="data_permissions_desc">Required for file management</string>
     <string name="exit_title">Exit The Application?</string>
     <string name="fav_add_title">Add to Favourites?</string>
@@ -73,6 +75,12 @@
     <string name="restore_confirm_body">This will delete all current favorites and replace them with the ones from the file.</string>
     <string name="restore_replace_btn">REPLACE</string>
     <string name="restore_yes_replace">YES, REPLACE</string>
+    <string name="backup_restore_title">Restore App Data?</string>
+    <string name="backup_restore_summary">Favourites in backup: %1$d\nCreated: %2$s\nApp version: %3$s</string>
+    <string name="backup_restore_no_favourites">No favourites were found in this backup.</string>
+    <string name="backup_restore_warning">Your current favourites and settings will be replaced.</string>
+    <string name="backup_restore_confirm">RESTORE</string>
+    <string name="backup_unknown_date">Unknown date</string>
     <string name="home_add_title_country">Add Country To Home?</string>
     <string name="home_add_title_genre">Add Genre To Home?</string>
     <string name="home_remove_title_country">Remove Country From Home?</string>
@@ -144,8 +152,8 @@
     <string name="theme_black_desc">Pure black background</string>
 
     <!-- File picker -->
-    <string name="file_picker_backup">Backup Favourites</string>
-    <string name="file_picker_restore">Restore Favourites</string>
+    <string name="file_picker_backup">Back Up App Data</string>
+    <string name="file_picker_restore">Restore App Data</string>
     <string name="file_picker_close">Close</string>
     <string name="file_picker_parent_dir">Go to Parent Directory</string>
     <string name="file_picker_save_here">SAVE HERE</string>
@@ -197,6 +205,10 @@
     <string name="error_search_failed">Search failed</string>
     <string name="error_station_unavailable">Station unavailable — skipping</string>
     <string name="status_favorites_exported">Favourites exported successfully</string>
+    <string name="status_backup_exported">Backup saved successfully</string>
+    <string name="status_backup_restored">Backup restored successfully</string>
+    <string name="error_invalid_backup">Invalid Pure Radio backup file</string>
+    <string name="error_backup_newer_version">This backup was created by a newer version of Pure Radio</string>
     <string name="error_playback_failed">Playback failed: %s</string>
     <string name="error_permission_denied">Storage access denied for \'%s\'. Check System Settings → Permissions.</string>
     <string name="error_import_failed">Import failed: %s</string>

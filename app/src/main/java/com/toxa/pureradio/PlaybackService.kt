@@ -2,6 +2,7 @@ package com.toxa.pureradio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -117,6 +118,22 @@ class PlaybackService : MediaLibraryService() {
     private val stationCache = ConcurrentHashMap<String, Station>()
     private val serviceJob = SupervisorJob()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
+
+    /**
+     * Car displays cache the children of subscribed library folders, so pushing a
+     * library update is required for changes made on the phone to appear without
+     * reconnecting. The service follows favourites/recents persisted by the UI.
+     */
+    private val prefsChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            "favorite_stations_json" -> {
+                mediaLibrarySession?.notifyChildrenChanged("favourites", Integer.MAX_VALUE, null)
+            }
+            "recent_stations_json" -> {
+                mediaLibrarySession?.notifyChildrenChanged("recent", Integer.MAX_VALUE, null)
+            }
+        }
+    }
 
     private class BrowseCache {
         private val cache = ConcurrentHashMap<String, Pair<Long, List<MediaItem>>>()
@@ -348,6 +365,8 @@ class PlaybackService : MediaLibraryService() {
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        getSharedPreferences("pure_radio_prefs", MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(prefsChangeListener)
         
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -1625,6 +1644,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("pure_radio_prefs", MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(prefsChangeListener)
         retryJob?.cancel()
         retryJob = null
         mediaLibrarySession?.run {

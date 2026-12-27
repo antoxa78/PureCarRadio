@@ -17,9 +17,12 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.gson.Gson
 import com.toxa.pureradio.PlaybackService
 import com.toxa.pureradio.R
 import com.toxa.pureradio.VoiceQuery
+import com.toxa.pureradio.data.model.AppBackup
+import com.toxa.pureradio.data.model.BackupSettings
 import com.toxa.pureradio.data.model.Station
 import com.toxa.pureradio.data.repository.RadioRepository
 import com.toxa.pureradio.network.Country
@@ -45,6 +48,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.toxa.pureradio.ui.MediaUtils
 import com.toxa.pureradio.PlayerAction
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class NavigationItem(val labelRes: Int) {
     Home(R.string.nav_home),
@@ -290,6 +296,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingImportStations = MutableStateFlow<List<Station>?>(null)
     val pendingImportStations: StateFlow<List<Station>?> = _pendingImportStations
+
+    /** Parsed app-data backup waiting for the user's confirmation. */
+    private val _pendingBackupRestore = MutableStateFlow<AppBackup?>(null)
+    val pendingBackupRestore: StateFlow<AppBackup?> = _pendingBackupRestore
 
     private val _filePickerState = MutableStateFlow<FilePickerState?>(null)
     val filePickerState: StateFlow<FilePickerState?> = _filePickerState
@@ -714,10 +724,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val currentPath: String,
         val files: List<File>,
         val isExport: Boolean,
-        val suggestedFileName: String = ""
+        val suggestedFileName: String = "",
+        val backupMode: Boolean = false
     )
 
-    fun openFilePicker(isExport: Boolean, suggestedFileName: String = "") {
+    fun openFilePicker(
+        isExport: Boolean,
+        suggestedFileName: String = "",
+        backupMode: Boolean = false
+    ) {
         val root = Environment.getExternalStorageDirectory() ?: File("/")
         // If we are in the root, also try to find 'Download' folder which is most common on TV
         val initialDir = if (!isExport) {
@@ -731,7 +746,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             currentPath = initialDir.absolutePath,
             files = listFiles(initialDir),
             isExport = isExport,
-            suggestedFileName = suggestedFileName
+            suggestedFileName = suggestedFileName,
+            backupMode = backupMode
         )
     }
 
@@ -774,29 +790,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 file
             }
-            saveFavoritesToFile(targetFile)
+            if (currentState.backupMode) {
+                saveBackupToFile(targetFile)
+            } else {
+                saveFavoritesToFile(targetFile)
+            }
             closeFilePicker()
         } else {
             if (!file.isDirectory) {
-                prepareImportFavoritesFromFile(file)
+                prepareImportFromFile(file)
             }
         }
     }
 
-    private fun prepareImportFavoritesFromFile(file: File) {
+    private fun prepareImportFromFile(file: File) {
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val lines = withContext(Dispatchers.IO) { file.readLines() }
-                val importedStations = parsePlaylistLines(lines)
-                
-                if (importedStations.isNotEmpty()) {
-                    _pendingImportStations.value = importedStations
-                    closeFilePicker()
-                } else {
-                    _error.value = str(R.string.error_no_stations_in_file)
-                    closeFilePicker()
-                }
+                val text = withContext(Dispatchers.IO) { file.readText() }
+                processImportText(text)
+                closeFilePicker()
             } catch (e: Exception) {
                 _error.value = str(R.string.error_import_failed, e.message ?: "unknown")
                 closeFilePicker()
@@ -804,6 +817,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoading.value = false
             }
         }
+    }
+
+    /** Processes either a JSON app-data backup or a legacy M3U/PLS favourites playlist. */
+    private fun processImportText(text: String) {
+        val trimmed = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (trimmed.startsWith("{")) {
+            val backup = try {
+                Gson().fromJson(trimmed, AppBackup::class.java)
+            } catch (_: Exception) {
+                null
+            }
+            if (backup == null || backup.format != AppBackup.FORMAT ||
+                backup.version < 1 ||
+                (backup.favorites == null && backup.favoriteUuids == null)
+            ) {
+                _error.value = str(R.string.error_invalid_backup)
+                return
+            }
+            if (backup.version > AppBackup.CURRENT_VERSION) {
+                _error.value = str(R.string.error_backup_newer_version)
+                return
+            }
+            android.util.Log.d(
+                "PureRadioBackup",
+                "Parsed backup: ${backup.favorites?.size ?: 0} stations, " +
+                    "${backup.favoriteUuids?.size ?: 0} favourite IDs"
+            )
+            _pendingBackupRestore.value = sanitizeBackup(backup)
+            return
+        }
+
+        val importedStations = parsePlaylistLines(text.lines())
+        if (importedStations.isNotEmpty()) {
+            _pendingImportStations.value = importedStations
+        } else {
+            _error.value = str(R.string.error_no_stations_in_file)
+        }
+    }
+
+    /**
+     * Drops invalid entries from an untrusted JSON file and de-duplicates
+     * favourites, so later screens can trust the backup's contents.
+     */
+    private fun sanitizeBackup(backup: AppBackup): AppBackup {
+        val stations = backup.favorites.orEmpty()
+            .mapNotNull { sanitizeStation(it) }
+            .distinctBy { it.stationUuid }
+        val uuids = backup.favoriteUuids.orEmpty()
+            .filter { it.isNotBlank() }
+            .distinct()
+        return backup.copy(favorites = stations, favoriteUuids = uuids)
+    }
+
+    private fun sanitizeStation(station: Station): Station? = try {
+        val url = station.url.orEmpty()
+        val uuid = station.stationUuid.orEmpty()
+            .ifBlank { java.util.UUID.randomUUID().toString() }
+        station.copy(
+            stationUuid = uuid,
+            name = station.name.orEmpty().ifBlank { url.ifBlank { "Unknown station" } },
+            favicon = station.favicon.orEmpty(),
+            tags = station.tags.orEmpty(),
+            country = station.country.orEmpty(),
+            language = station.language.orEmpty(),
+            codec = station.codec.orEmpty()
+        )
+    } catch (_: Exception) {
+        null
     }
 
     fun confirmRestore(replace: Boolean) {
@@ -818,6 +899,236 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelRestore() {
         _pendingImportStations.value = null
+    }
+
+    fun confirmBackupRestore() {
+        val backup = _pendingBackupRestore.value ?: return
+        _pendingBackupRestore.value = null
+        applyBackup(backup)
+        _error.value = str(R.string.status_backup_restored)
+    }
+
+    fun cancelBackupRestore() {
+        _pendingBackupRestore.value = null
+    }
+
+    fun suggestedBackupFileName(): String =
+        "pure_radio_backup_${SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())}.json"
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val context = getApplication() as Context
+                val content = createBackupJson()
+                writeUriBytes(context, uri, content.toByteArray(Charsets.UTF_8))
+                android.util.Log.d("PureRadioBackup", "Exported backup: ${content.length} characters")
+                _error.value = str(R.string.status_backup_exported)
+            } catch (e: Exception) {
+                _error.value = str(R.string.error_export_failed, e.message ?: "unknown")
+            }
+        }
+    }
+
+    /**
+     * Writes to a document URI, preferring truncating mode. Some document
+     * providers reject "wt" or do not truncate with plain "w".
+     */
+    private suspend fun writeUriBytes(context: Context, uri: Uri, bytes: ByteArray) {
+        withContext(Dispatchers.IO) {
+            var lastFailure: Exception? = null
+            for (mode in listOf("wt", "w")) {
+                try {
+                    val stream = context.contentResolver.openOutputStream(uri, mode) ?: continue
+                    stream.use { it.write(bytes) }
+                    return@withContext
+                } catch (e: Exception) {
+                    lastFailure = e
+                }
+            }
+            throw lastFailure ?: error("Could not open the selected file")
+        }
+    }
+
+    private fun createBackupJson(): String {
+        val backup = AppBackup(
+            createdAt = System.currentTimeMillis(),
+            appVersion = com.toxa.pureradio.BuildConfig.VERSION_NAME,
+            favorites = _favoriteStations.value,
+            favoriteUuids = _favorites.value.sorted(),
+            settings = BackupSettings(
+                appTheme = _appTheme.value.name,
+                appLanguage = _appLanguage.value.code,
+                defaultStartupCategory = _defaultStartupCategory.value.name,
+                quitConfirmation = _quitConfirmationEnabled.value,
+                resumeLastStation = _resumeLastStation.value,
+                waveformType = _waveformType.value.name,
+                screensaverEnabled = _screensaverEnabled.value,
+                screensaverTimeoutMinutes = _screensaverTimeout.value,
+                screensaverMode = _screensaverMode.value.name,
+                audioPassthrough = _audioPassthrough.value,
+                autoUpdateIntervalHours = _autoUpdateInterval.value,
+                autoUpdateCheck = _autoUpdateCheckEnabled.value,
+                minTagFilter = _minTagFilter.value,
+                hideBrokenStations = _hideBrokenStations.value,
+                bitrateFilters = _selectedBitrates.value.map { it.name }.sorted(),
+                visibleGenres = _visibleGenres.value.sorted(),
+                visibleCountries = _visibleCountries.value.sorted()
+            )
+        )
+        return Gson().newBuilder().setPrettyPrinting().create().toJson(backup)
+    }
+
+    private fun applyBackup(backup: AppBackup) {
+        val settings = backup.settings ?: BackupSettings()
+
+        val stations = backup.favorites.orEmpty()
+        val stationIds = stations.map { it.stationUuid }.toSet()
+        val favoriteIds = (stationIds + backup.favoriteUuids.orEmpty())
+            .filter { it.isNotBlank() }
+            .toSet()
+        _favoriteStations.value = stations
+        _favorites.value = favoriteIds
+        saveFavoritesToPrefs(favoriteIds, stations)
+        android.util.Log.d(
+            "PureRadioBackup",
+            "Restored ${stations.size} favourite stations and ${favoriteIds.size} favourite IDs"
+        )
+        // Keep the visible lists in sync even if the backup was restored from
+        // Settings; otherwise a stale list can survive until the next reload.
+        _allStations.value = stations
+        _stations.value = stations
+        if (favoriteIds.size > stationIds.size) {
+            // The backup had favourite IDs without full station objects.
+            refreshFavoriteStations()
+        }
+
+        val editor = prefs.edit()
+        var languageChanged = false
+        var audioPassthroughChanged = false
+
+        settings.appTheme?.let { name ->
+            AppTheme.entries.firstOrNull { it.name == name }?.let { theme ->
+                _appTheme.value = theme
+                editor.putString("app_theme", theme.name)
+            }
+        }
+
+        settings.appLanguage?.let { code ->
+            AppLanguage.entries.firstOrNull { it.code == code }?.let { language ->
+                languageChanged = _appLanguage.value != language
+                _appLanguage.value = language
+                editor.putString("app_language", language.code)
+            }
+        }
+
+        settings.defaultStartupCategory?.let { name ->
+            val allowed = setOf(
+                NavigationItem.Home, NavigationItem.Popular, NavigationItem.Recent,
+                NavigationItem.Genres, NavigationItem.Countries, NavigationItem.Favourites
+            )
+            NavigationItem.entries.firstOrNull { it.name == name && it in allowed }?.let { category ->
+                _defaultStartupCategory.value = category
+                editor.putString("default_startup_category", category.name)
+            }
+        }
+
+        settings.quitConfirmation?.let {
+            _quitConfirmationEnabled.value = it
+            editor.putBoolean("quit_confirmation", it)
+        }
+
+        settings.resumeLastStation?.let {
+            _resumeLastStation.value = it
+            editor.putBoolean("resume_last_station", it)
+        }
+
+        settings.waveformType?.let { name ->
+            WaveformType.entries.firstOrNull { it.name == name }?.let { type ->
+                _waveformType.value = type
+                editor.putString("waveform_type", type.name)
+            }
+        }
+
+        settings.screensaverEnabled?.let {
+            _screensaverEnabled.value = it
+            editor.putBoolean("screensaver_enabled", it)
+        }
+
+        settings.screensaverTimeoutMinutes?.takeIf { it in setOf(1, 5, 10, 20, 30) }?.let {
+            _screensaverTimeout.value = it
+            editor.putInt("screensaver_timeout", it)
+        }
+
+        settings.screensaverMode?.let { name ->
+            ScreensaverMode.entries.firstOrNull { it.name == name }?.let { mode ->
+                _screensaverMode.value = mode
+                editor.putString("screensaver_mode", mode.name)
+            }
+        }
+
+        settings.audioPassthrough?.let {
+            audioPassthroughChanged = _audioPassthrough.value != it
+            _audioPassthrough.value = it
+            editor.putBoolean("audio_passthrough", it)
+        }
+
+        settings.autoUpdateIntervalHours?.takeIf { it in setOf(0, 12, 24) }?.let {
+            _autoUpdateInterval.value = it
+            editor.putInt("auto_update_interval", it)
+        }
+
+        settings.autoUpdateCheck?.let {
+            _autoUpdateCheckEnabled.value = it
+            editor.putBoolean("auto_update_check", it)
+        }
+
+        settings.minTagFilter?.let {
+            _minTagFilter.value = it
+            editor.putBoolean("min_tag_filter", it)
+        }
+
+        settings.hideBrokenStations?.let {
+            _hideBrokenStations.value = it
+            editor.putBoolean("hide_broken", it)
+        }
+
+        settings.bitrateFilters?.let { names ->
+            val filters = names.mapNotNull { name ->
+                BitrateFilter.entries.firstOrNull { it.name == name }
+            }.toSet()
+            _selectedBitrates.value = filters
+            editor.putStringSet("bitrate_filters", filters.map { it.name }.toSet())
+        }
+
+        settings.visibleGenres?.let { genres ->
+            val genresSet = genres.toSet()
+            _visibleGenres.value = genresSet
+            editor.putStringSet("visible_genres", genresSet)
+            editor.putBoolean("home_genres_initialized", true)
+        }
+
+        settings.visibleCountries?.let { countries ->
+            val countriesSet = countries.toSet()
+            _visibleCountries.value = countriesSet
+            editor.putStringSet("visible_countries", countriesSet)
+        }
+
+        editor.apply()
+
+        if (audioPassthroughChanged) reinitializePlayer()
+        if (languageChanged) _languageChangeEvent.tryEmit(Unit)
+    }
+
+    private fun saveBackupToFile(file: File) {
+        viewModelScope.launch {
+            try {
+                val content = createBackupJson()
+                withContext(Dispatchers.IO) { file.writeText(content) }
+                _error.value = str(R.string.status_backup_exported)
+            } catch (e: Exception) {
+                _error.value = str(R.string.error_export_failed, e.message ?: "unknown")
+            }
+        }
     }
 
     private fun saveFavoritesToFile(file: File) {
@@ -2141,25 +2452,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun importFavoritesFromM3u(uri: Uri) {
+    fun importDataFromUri(uri: Uri) {
         viewModelScope.launch {
             _isLoading.value = true
             try {
                 val context = getApplication() as Context
-                var importedStations = emptyList<Station>()
-                
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                        val lines = inputStream.bufferedReader().readLines()
-                        importedStations = parsePlaylistLines(lines)
-                    }
-                }
-                
-                if (importedStations.isNotEmpty()) {
-                    _pendingImportStations.value = importedStations
-                } else {
-                    _error.value = str(R.string.error_no_stations_in_file)
-                }
+                val text = readUriText(context, uri)
+                android.util.Log.d(
+                    "PureRadioBackup",
+                    "Read ${text.length} characters from selected backup"
+                )
+                processImportText(text)
             } catch (e: Exception) {
                 _error.value = str(R.string.error_import_failed, e.message ?: "unknown")
             } finally {
@@ -2167,6 +2470,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    /**
+     * Reads a document URI using the normal stream first and the file-descriptor
+     * path as a fallback. Some cloud providers only materialise the file (or
+     * return non-empty data) through one of the two APIs.
+     */
+    private suspend fun readUriText(context: Context, uri: Uri): String =
+        withContext(Dispatchers.IO) {
+            val fromStream = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                    inputStream.bufferedReader().readText()
+                }
+            }.getOrNull()
+            if (!fromStream.isNullOrEmpty()) return@withContext fromStream
+
+            val fromDescriptor = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                    java.io.FileInputStream(descriptor.fileDescriptor)
+                        .bufferedReader()
+                        .use { it.readText() }
+                }
+            }.getOrNull()
+            fromDescriptor ?: fromStream ?: error("Could not open the selected file")
+        }
 
     fun selectTag(tag: Tag?) {
         val isNewTag = _selectedTag.value != tag

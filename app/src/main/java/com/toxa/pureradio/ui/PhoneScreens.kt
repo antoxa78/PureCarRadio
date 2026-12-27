@@ -207,10 +207,16 @@ fun PhoneMainScreen(viewModel: MainViewModel) {
     val systemPickerUnavailable = stringResource(R.string.error_system_picker_unavailable)
     var stationToFavorite by remember { mutableStateOf<Station?>(null) }
 
-    val importLauncher = rememberLauncherForActivityResult(
+    val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        uri?.let { viewModel.importFavoritesFromM3u(it) }
+        uri?.let { viewModel.importDataFromUri(it) }
+    }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        uri?.let { viewModel.exportBackup(it) }
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -277,8 +283,20 @@ fun PhoneMainScreen(viewModel: MainViewModel) {
             NavigationItem.Settings -> PhoneSettingsScreen(
                 viewModel = viewModel,
                 settingsSubMenu = settingsSubMenu,
-                onImportPlaylist = {
-                    try { importLauncher.launch(arrayOf("*/*")) }
+                onBackupData = {
+                    val fileName = viewModel.suggestedBackupFileName()
+                    try { backupLauncher.launch(fileName) }
+                    catch (e: Exception) {
+                        viewModel.setError(systemPickerUnavailable)
+                        viewModel.openFilePicker(
+                            isExport = true,
+                            suggestedFileName = fileName,
+                            backupMode = true
+                        )
+                    }
+                },
+                onRestoreData = {
+                    try { restoreLauncher.launch(arrayOf("*/*")) }
                     catch (e: Exception) {
                         viewModel.setError(systemPickerUnavailable)
                         viewModel.openFilePicker(isExport = false)
@@ -1628,7 +1646,8 @@ private fun stationsSubtitle(viewModel: MainViewModel, shown: Int): String {
 fun PhoneSettingsScreen(
     viewModel: MainViewModel,
     settingsSubMenu: String?,
-    onImportPlaylist: () -> Unit,
+    onBackupData: () -> Unit,
+    onRestoreData: () -> Unit,
     onExportPlaylist: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1693,7 +1712,7 @@ fun PhoneSettingsScreen(
             hideBroken, minTagFilter, autoUpdateInterval, audioPassthrough, resumeLastStation,
             defaultStartupCategory,
             serverStats, lastUpdate,
-            onImportPlaylist, onExportPlaylist, onPermissionRequest
+            onBackupData, onRestoreData, onExportPlaylist, onPermissionRequest
         )
     }
 }
@@ -1815,7 +1834,7 @@ fun PhoneSettingsMain(
     minTagFilter: Boolean, autoUpdateInterval: Int, audioPassthrough: Boolean,
     resumeLastStation: Boolean, defaultStartupCategory: NavigationItem,
     serverStats: com.toxa.pureradio.network.ServerStats?, lastUpdate: Long,
-    onImportPlaylist: () -> Unit, onExportPlaylist: () -> Unit,
+    onBackupData: () -> Unit, onRestoreData: () -> Unit, onExportPlaylist: () -> Unit,
     onPermissionRequest: () -> Unit
 ) {
     PhoneSettingsPage(title = stringResource(R.string.settings_title), onBack = null) {
@@ -1966,21 +1985,28 @@ fun PhoneSettingsMain(
                     title = stringResource(R.string.data_backup),
                     subtitle = stringResource(R.string.data_backup_desc),
                     icon = Icons.Default.CloudUpload,
-                    onClick = { onExportPlaylist() }
+                    onClick = onBackupData
                 )
                 PhoneSettingsRow(
                     title = stringResource(R.string.data_restore),
                     subtitle = stringResource(R.string.data_restore_desc),
                     icon = Icons.Default.CloudDownload,
                     showDivider = true,
-                    onClick = { onImportPlaylist() }
+                    onClick = onRestoreData
+                )
+                PhoneSettingsRow(
+                    title = stringResource(R.string.data_export_playlist),
+                    subtitle = stringResource(R.string.data_export_playlist_desc),
+                    icon = Icons.AutoMirrored.Filled.List,
+                    showDivider = true,
+                    onClick = onExportPlaylist
                 )
                 PhoneSettingsRow(
                     title = stringResource(R.string.data_permissions),
                     subtitle = stringResource(R.string.data_permissions_desc),
                     icon = Icons.Default.Folder,
                     showDivider = true,
-                    onClick = { onPermissionRequest() }
+                    onClick = onPermissionRequest
                 )
             }
         }
@@ -2768,14 +2794,19 @@ private fun NowPlayingInfoPills(isLive: Boolean, audioFormat: Format?, station: 
 }
 
 @Composable
-private fun PlaybackTimeLabel(playbackTime: Long) {
-    val timeMinutes = (playbackTime / 1000) / 60
-    val timeSeconds = (playbackTime / 1000) % 60
+private fun PlaybackTextLabel(text: String) {
     Text(
-        text = String.format(Locale.getDefault(), "%02d:%02d", timeMinutes, timeSeconds),
+        text = text,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
+}
+
+@Composable
+private fun PlaybackTimeLabel(playbackTime: Long) {
+    val timeMinutes = (playbackTime / 1000) / 60
+    val timeSeconds = (playbackTime / 1000) % 60
+    PlaybackTextLabel(String.format(Locale.getDefault(), "%02d:%02d", timeMinutes, timeSeconds))
 }
 
 @Composable
@@ -2820,6 +2851,13 @@ private fun PlaybackProgressSection(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            // Streams have no finite duration, so show an infinity symbol instead of 0:00.
+            if (isLive || playbackDuration <= 0) {
+                PlaybackTextLabel("\u221E")
+            } else {
+                PlaybackTimeLabel(playbackDuration)
             }
         }
     }

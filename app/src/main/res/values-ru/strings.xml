@@ -29,8 +29,9 @@
     <string name="database_sync">Фоновая синхронизация</string>
     <string name="database_refresh">Принудительное обновление</string>
     <string name="data_management">Данные</string>
-    <string name="data_backup">Резервное копирование</string>
-    <string name="data_restore">Восстановление</string>
+    <string name="data_backup">Резервная копия данных</string>
+    <string name="data_restore">Восстановление данных</string>
+    <string name="data_export_playlist">Экспорт плейлиста</string>
     <string name="data_permissions">Разрешить доступ к файлам</string>
     <string name="yes">ДА</string>
     <string name="no">НЕТ</string>
@@ -54,8 +55,9 @@
     <string name="database_min_tags_desc">Скрыть теги с малым числом</string>
     <string name="database_sync_desc">Частота обновления БД</string>
     <string name="database_refresh_desc">Принудительное обновление</string>
-    <string name="data_backup_desc">Экспорт в файл</string>
-    <string name="data_restore_desc">Импорт из файла</string>
+    <string name="data_backup_desc">Избранное и настройки; выберите Google Drive в файловом менеджере</string>
+    <string name="data_restore_desc">Восстановить избранное и настройки из файла</string>
+    <string name="data_export_playlist_desc">Сохранить избранное в плейлист .m3u</string>
     <string name="data_permissions_desc">Требуется для управления файлами</string>
     <string name="exit_title">Выйти из приложения?</string>
     <string name="fav_add_title">Добавить в избранное?</string>
@@ -73,6 +75,12 @@
     <string name="restore_confirm_body">Текущее избранное будет заменено на файл.</string>
     <string name="restore_replace_btn">ЗАМЕНИТЬ</string>
     <string name="restore_yes_replace">ДА, ЗАМЕНИТЬ</string>
+    <string name="backup_restore_title">Восстановить данные приложения?</string>
+    <string name="backup_restore_summary">Избранных станций в копии: %1$d\nСоздана: %2$s\nВерсия приложения: %3$s</string>
+    <string name="backup_restore_no_favourites">В этой резервной копии нет избранных станций.</string>
+    <string name="backup_restore_warning">Текущее избранное и настройки будут заменены.</string>
+    <string name="backup_restore_confirm">ВОССТАНОВИТЬ</string>
+    <string name="backup_unknown_date">Дата неизвестна</string>
     <string name="home_add_title_country">Добавить страну на главную?</string>
     <string name="home_add_title_genre">Добавить жанр на главную?</string>
     <string name="home_remove_title_country">Убрать страну с главной?</string>
@@ -144,8 +152,8 @@
     <string name="theme_black_desc">Чисто чёрный фон</string>
 
     <!-- File picker -->
-    <string name="file_picker_backup">Резервное копирование</string>
-    <string name="file_picker_restore">Восстановление</string>
+    <string name="file_picker_backup">Резервная копия данных</string>
+    <string name="file_picker_restore">Восстановление данных</string>
     <string name="file_picker_close">Закрыть</string>
     <string name="file_picker_parent_dir">Перейти к родительской папке</string>
     <string name="file_picker_save_here">СОХРАНИТЬ ЗДЕСЬ</string>
@@ -197,6 +205,10 @@
     <string name="error_search_failed">Ошибка поиска</string>
     <string name="error_station_unavailable">Станция недоступна — пропуск</string>
     <string name="status_favorites_exported">Избранное успешно экспортировано</string>
+    <string name="status_backup_exported">Резервная копия сохранена</string>
+    <string name="status_backup_restored">Данные восстановлены из резервной копии</string>
+    <string name="error_invalid_backup">Неверный файл резервной копии Pure Radio</string>
+    <string name="error_backup_newer_version">Резервная копия создана более новой версией Pure Radio</string>
     <string name="error_playback_failed">Ошибка воспроизведения: %s</string>
     <string name="error_permission_denied">Нет доступа к \'%s\'. Проверьте Настройки → Разрешения.</string>
     <string name="error_import_failed">Ошибка импорта: %s</string>
