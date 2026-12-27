@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.12.0] - 2026-12-27
+
+### Added
+- **App data backup & restore**: favourites and app settings can now be saved to a portable JSON backup and restored on phone or TV, including through Google Drive in the system file picker. Restoring shows a confirmation with the backup date, app version and favourite count, and legacy M3U/PLS playlist import remains supported.
+- **Separate playlist export**: favourites can still be exported as an `.m3u` playlist from the Data settings on both phone and TV.
+
+### Fixed
+- **Car display favourites**: favourites added or removed on the phone now appear on the car display immediately instead of only after restarting the app. Recent stations also refresh on subscribed car displays.
+- **Live stream progress bar**: Now Playing shows an infinity symbol (`∞`) on the right side of the progress bar for live streams instead of `0:00`, while finite media shows its total duration.
+- **Backup compatibility**: station fields in backup files are accepted in both Radio Browser and app JSON naming styles; invalid or newer-version backups are rejected safely.
+
+### Changed
+- **Localization**: new backup/restore and playlist-export strings are translated into Russian, Ukrainian and Hebrew.
+- **Version bump**: `versionCode` 42 → 43, `versionName` 1.11.0 → 1.12.0.
+
 ## [1.11.0] - 2026-12-04
 
 ### Security
