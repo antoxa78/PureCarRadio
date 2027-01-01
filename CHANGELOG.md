@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.13.0] - 2027-01-01
+
+### Added
+- **DLNA casting**: use the Cast button or **Settings → DLNA Output** on phone or TV to select a compatible device on the same network. Control playback, switch stations, or disconnect to return to local playback.
+- **Casting progress**: the timer counts playback time based on successful Play and Pause commands. Local buffer indicators are hidden while casting.
+- **Localization**: DLNA controls and messages are available in English, Russian, Ukrainian and Hebrew.
+
+### Fixed
+- **Playback handoff**: changing stations, cancelling a connection or stopping playback takes precedence over a delayed DLNA response. Exiting sends Stop in the background, and devices with a separate UPnP `URLBase` use the correct control address.
+- **Search**: changing or clearing the query cancels pending pages so old results cannot appear in a new search.
+- **Android TV**: Exit respects the Quit Confirmation setting. Wi-Fi hardware is optional for Ethernet-only TVs.
+
+### Changed
+- **Version bump**: `versionCode` 43 → 44, `versionName` 1.12.0 → 1.13.0.
+
 ## [1.12.0] - 2026-12-27
 
 ### Added
