@@ -28,6 +28,7 @@ import com.toxa.pureradio.data.repository.RadioRepository
 import com.toxa.pureradio.network.Country
 import com.toxa.pureradio.network.Tag
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -48,9 +49,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.toxa.pureradio.ui.MediaUtils
 import com.toxa.pureradio.PlayerAction
+import com.toxa.pureradio.dlna.DlnaClient
+import com.toxa.pureradio.dlna.DlnaDevice
+import com.toxa.pureradio.dlna.DlnaPlayback
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Job
 
 enum class NavigationItem(val labelRes: Int) {
     Home(R.string.nav_home),
@@ -313,6 +318,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _audioPassthrough = MutableStateFlow(prefs.getBoolean("audio_passthrough", false))
     val audioPassthrough: StateFlow<Boolean> = _audioPassthrough
 
+    // ---- DLNA / UPnP output ----
+    private val dlnaClient = DlnaClient(application.getSystemService(android.net.wifi.WifiManager::class.java))
+    private val dlna = DlnaPlayback(viewModelScope, dlnaClient, android.os.SystemClock::elapsedRealtime)
+    private var dlnaDiscoveryJob: Job? = null
+    private var dlnaScanGeneration = 0
+
+    private val _dlnaDevices = MutableStateFlow<List<DlnaDevice>>(emptyList())
+    val dlnaDevices: StateFlow<List<DlnaDevice>> = _dlnaDevices
+
+    private val _isDlnaScanning = MutableStateFlow(false)
+    val isDlnaScanning: StateFlow<Boolean> = _isDlnaScanning
+
+    val dlnaConnectingDevice = dlna.connecting
+    val dlnaConnectedDevice = dlna.connected
+
+    private val _dlnaDialogVisible = MutableStateFlow(false)
+    val dlnaDialogVisible: StateFlow<Boolean> = _dlnaDialogVisible
+
+    private val _dlnaError = MutableStateFlow<String?>(null)
+    val dlnaError: StateFlow<String?> = _dlnaError
+
+    /** Playlist the current station was started from, kept for DLNA next/previous. */
+    private var lastPlaylist: List<Station> = emptyList()
+
     private val _isInitialized = MutableStateFlow(false)
     val isInitialized: StateFlow<Boolean> = _isInitialized
 
@@ -337,24 +366,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastInteractionTime = System.currentTimeMillis()
     private var consecutiveErrors = 0
-    private var searchJob: kotlinx.coroutines.Job? = null
-    /** The actual search request, separate from the debounce job in [searchJob]. */
-    private var searchRequestJob: kotlinx.coroutines.Job? = null
+    private val requests = StationRequests()
 
     /** Cancels pending and in-flight searches so stale results can't land on another screen. */
     private fun cancelSearchLoads() {
-        val wasRunning = searchJob?.isActive == true || searchRequestJob?.isActive == true
-        searchJob?.cancel()
-        searchJob = null
-        searchRequestJob?.cancel()
-        searchRequestJob = null
         // Cancelled requests skip their own cleanup, so release the spinner here.
-        if (wasRunning) _isLoading.value = false
+        if (requests.cancelSearch()) _isLoading.value = false
+        _stationOffset.value = 0
+        _hasMoreStations.value = false
     }
 
     /** Current station-list load (popular / genre / country); a newer load cancels it. */
     private var stationsJob: kotlinx.coroutines.Job? = null
-    private var loadMoreJob: kotlinx.coroutines.Job? = null
     /** Waits for the user to stop tapping filter chips before reloading. */
     private var filterRefreshJob: kotlinx.coroutines.Job? = null
     private val filterRefreshDelayMs = 300L
@@ -362,16 +385,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Cancels any in-flight list load so an older, slower response can't replace newer results. */
     private fun startStationsLoad(block: suspend CoroutineScope.() -> Unit) {
         stationsJob?.cancel()
-        loadMoreJob?.cancel()
+        requests.page?.cancel()
         stationsJob = viewModelScope.launch(block = block)
     }
 
     /** Stops list loads when leaving a list, so late results can't land on another screen. */
     private fun cancelStationLoads() {
         filterRefreshJob?.cancel()
-        val wasRunning = stationsJob?.isActive == true || loadMoreJob?.isActive == true
+        val wasRunning = stationsJob?.isActive == true || requests.page?.isActive == true
         stationsJob?.cancel()
-        loadMoreJob?.cancel()
+        requests.page?.cancel()
         // Cancelled loads skip their own cleanup, so release the spinner here.
         if (wasRunning) _isLoading.value = false
     }
@@ -483,7 +506,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 command: androidx.media3.session.SessionCommand,
                 args: android.os.Bundle
             ): com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.SessionResult> {
-                if (command.customAction == PlaybackService.CMD_ICY_TITLE) {
+                if (command.customAction == PlaybackService.CMD_ICY_TITLE && dlnaConnectedDevice.value == null) {
                     val title = args.getString(PlaybackService.EXTRA_ICY_TITLE)
                     val stationUuid = args.getString(PlaybackService.EXTRA_STATION_UUID)
                     if (!title.isNullOrEmpty() &&
@@ -522,18 +545,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (dlnaConnectedDevice.value != null) {
+                            if (isPlaying) {
+                                // The media session/notification started local audio while
+                                // casting. Keep the phone silent and restart the DLNA stream.
+                                controller.stop()
+                                _currentStation.value?.let { playOnDlna(it, true) }
+                            }
+                            return
+                        }
+                        if (isPlaying && dlna.restoringLocal) dlna.cancelTransfer()
                         _isPlaying.value = isPlaying
                         if (isPlaying) lastInteractionTime = System.currentTimeMillis()
                     }
 
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (dlnaConnectingDevice.value != null) dlna.cancelTransfer()
+                    }
+
                     override fun onMediaMetadataChanged(metadata: androidx.media3.common.MediaMetadata) {
-                        if (isMediaForCurrentStation(controller)) {
+                        if (dlnaConnectedDevice.value == null && isMediaForCurrentStation(controller)) {
                             _mediaMetadata.value = metadata
                         }
                     }
 
                     override fun onPlaylistMetadataChanged(metadata: androidx.media3.common.MediaMetadata) {
-                        if (isMediaForCurrentStation(controller) &&
+                        if (dlnaConnectedDevice.value == null && isMediaForCurrentStation(controller) &&
                             (_mediaMetadata.value == null || _mediaMetadata.value?.title.isNullOrEmpty())
                         ) {
                             _mediaMetadata.value = metadata
@@ -557,6 +594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                         if (newStation != null) {
                             val isDifferentStation = newStation.stationUuid != _currentStation.value?.stationUuid
+                            if (isDifferentStation) dlna.cancelTransfer()
                             _currentStation.value = newStation
                             addToRecent(newStation)
                             if (isDifferentStation) {
@@ -567,7 +605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                        if (!isMediaForCurrentStation(controller)) return
+                        if (dlnaConnectedDevice.value != null || !isMediaForCurrentStation(controller)) return
                         for (group in tracks.groups) {
                             if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
                                 for (i in 0 until group.length) {
@@ -582,6 +620,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 })
 
                 // Sync initial state
+                if (dlnaConnectedDevice.value != null) {
+                    controller.stop()
+                    return@addListener
+                }
                 _isPlaying.value = controller.isPlaying
                 _mediaMetadata.value = controller.mediaMetadata
                 
@@ -633,7 +675,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<*>? = null
 
     private fun reinitializePlayer() {
-        val stationToRestore = _currentStation.value
+        dlna.cancelTransfer()
+        val stationToRestore = _currentStation.value.takeIf { dlnaConnectedDevice.value == null }
         val resumePlayback = _isPlaying.value || player?.isPlaying == true || player?.playWhenReady == true
         player?.release()
         player = null
@@ -664,6 +707,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _audioPassthrough.value = newValue
         prefs.edit().putBoolean("audio_passthrough", newValue).apply()
         reinitializePlayer()
+    }
+
+    // ---- DLNA / UPnP casting -------------------------------------------------------------
+
+    fun openDlnaDialog() {
+        _dlnaDialogVisible.value = true
+        _dlnaError.value = null
+        startDlnaDiscovery()
+    }
+
+    fun closeDlnaDialog() {
+        if (dlnaConnectingDevice.value != null) dlna.cancelTransfer()
+        _dlnaDialogVisible.value = false
+        stopDlnaDiscovery()
+    }
+
+    private fun stopDlnaDiscovery() {
+        dlnaScanGeneration++
+        dlnaDiscoveryJob?.cancel()
+        dlnaDiscoveryJob = null
+        _isDlnaScanning.value = false
+    }
+
+    fun startDlnaDiscovery() {
+        val generation = ++dlnaScanGeneration
+        dlnaDiscoveryJob?.cancel()
+        _dlnaDevices.value = emptyList()
+        _dlnaError.value = null
+        _isDlnaScanning.value = true
+        dlnaDiscoveryJob = viewModelScope.launch {
+            try {
+                dlnaClient.discover(timeoutMs = 5000L) { device ->
+                    if (generation == dlnaScanGeneration) {
+                        _dlnaDevices.update { current ->
+                            if (current.any { it.id == device.id }) current else current + device
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (generation == dlnaScanGeneration) {
+                    _dlnaError.value = str(R.string.dlna_discovery_error)
+                }
+            } finally {
+                if (generation == dlnaScanGeneration) {
+                    _isDlnaScanning.value = false
+                }
+            }
+        }
+    }
+
+    fun connectToDlnaDevice(device: DlnaDevice) {
+        val station = _currentStation.value
+        val shouldPlay = station != null && (_isPlaying.value ||
+            (dlnaConnectedDevice.value == null && player?.playWhenReady == true &&
+                player?.playbackState == Player.STATE_BUFFERING))
+        _dlnaError.value = null
+        dlna.connect(device, station, shouldPlay) { result ->
+            if (result.isSuccess) {
+                player?.pause()
+                player?.stop()
+                _mediaMetadata.value = null
+                _audioFormat.value = null
+                _isPlaying.value = shouldPlay
+                resetProgress()
+                closeDlnaDialog()
+            } else {
+                _dlnaError.value = str(
+                    R.string.dlna_connect_failed,
+                    device.name,
+                    result.exceptionOrNull()?.message ?: "unknown"
+                )
+            }
+        }
+    }
+
+    fun disconnectDlna() {
+        if (dlnaConnectedDevice.value == null) return
+        val station = _currentStation.value
+        val wasPlaying = _isPlaying.value
+        _isPlaying.value = false
+        _dlnaError.value = null
+        resetProgress()
+        dlna.disconnect {
+            if (station != null) {
+                val playlist = lastPlaylist.takeIf { list ->
+                    list.size > 1 && list.any { it.stationUuid == station.stationUuid }
+                }
+                playStation(station, playlist = playlist, autoPlay = wasPlaying)
+            }
+        }
+    }
+
+    private fun playOnDlna(station: Station, autoPlay: Boolean) {
+        resetProgress()
+        _isPlaying.value = autoPlay
+        dlna.load(station, autoPlay) { error ->
+            _isPlaying.value = false
+            _error.value = str(R.string.dlna_play_failed, error.message ?: "unknown")
+        }
     }
 
     private fun startScreensaverTimer() {
@@ -1346,10 +1490,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshFavoriteStations()
     }
 
+    private fun resetProgress() {
+        _playbackTime.value = 0L
+        _bufferedPosition.value = 0L
+        _playbackDuration.value = 0L
+        _isLive.value = true
+    }
+
     private fun startPlaybackTimer() {
         viewModelScope.launch {
             while (true) {
-                if (_isPlaying.value) {
+                if (dlnaConnectedDevice.value != null) {
+                    _playbackTime.value = dlna.elapsedMs
+                } else if (_isPlaying.value) {
                     player?.let { p ->
                         _playbackTime.value = p.currentPosition
                         val duration = p.duration
@@ -1977,58 +2130,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadMoreStations(remainingRetries: Int = 0) {
-        loadMoreJob = viewModelScope.launch {
-            if (!_hasMoreStations.value || _isLoading.value) return@launch
+        // A duplicate scroll event must not overwrite the active job with a no-op.
+        if (!_hasMoreStations.value || _isLoading.value) return
+        requests.loadPage(viewModelScope) {
             _isLoading.value = true
             try {
-                val newOffset = _stationOffset.value + 100
-                val hideBroken = _hideBrokenStations.value
-                val newStations = when (_selectedNavItem.value) {
-                    NavigationItem.Popular -> {
-                        searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
-                    }
-                    NavigationItem.Home, NavigationItem.Genres -> {
-                        val tag = _selectedTag.value
-                        val country = _selectedCountry.value
-                        when {
-                            tag != null -> searchStationsWithFlac(tag = tag.name, offset = newOffset, hideBroken = hideBroken)
-                            country != null -> searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
-                            else -> searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
-                        }
-                    }
-                    NavigationItem.Countries -> {
-                        val country = _selectedCountry.value
-                        if (country != null) {
-                            searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
-                        } else emptyList()
-                    }
-                    NavigationItem.Search -> {
-                        val query = _searchQuery.value
-                        if (query.isNotEmpty()) {
-                            if (_searchMode.value == SearchMode.Name) {
-                                searchStationsWithFlac(query = query, offset = newOffset, hideBroken = hideBroken)
-                            } else {
-                                searchStationsWithFlac(tag = query, offset = newOffset, hideBroken = hideBroken)
-                            }
-                        } else emptyList()
-                    }
-                    else -> emptyList()
-                }
-                _hasMoreStations.value = newStations.size >= 100
-                _stationOffset.value = newOffset
-                _allStations.value = (_allStations.value + newStations).distinctBy { it.stationUuid }
-                applyFilters()
+                var retries = remainingRetries
+                do {
+                    val newOffset = _stationOffset.value + 100
+                    val newStations = fetchStationPage(newOffset)
+                    ensureActive()
+                    _hasMoreStations.value = newStations.size >= 100
+                    _stationOffset.value = newOffset
+                    _allStations.value = (_allStations.value + newStations).distinctBy { it.stationUuid }
+                    applyFiltersLocally()
+                } while (retries-- > 0 && _stations.value.size < 100 && _hasMoreStations.value)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 _error.value = str(R.string.error_load_more)
             } finally {
                 if (isActive) _isLoading.value = false
             }
+        }
+    }
 
-            if (remainingRetries > 0 && _stations.value.size < 100 && _hasMoreStations.value) {
-                loadMoreStations(remainingRetries - 1)
+    private suspend fun fetchStationPage(newOffset: Int): List<Station> {
+        val hideBroken = _hideBrokenStations.value
+        return when (_selectedNavItem.value) {
+            NavigationItem.Popular -> searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
+            NavigationItem.Home, NavigationItem.Genres -> {
+                val tag = _selectedTag.value
+                val country = _selectedCountry.value
+                when {
+                    tag != null -> searchStationsWithFlac(tag = tag.name, offset = newOffset, hideBroken = hideBroken)
+                    country != null -> searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
+                    else -> searchStationsWithFlac(offset = newOffset, hideBroken = hideBroken)
+                }
             }
+            NavigationItem.Countries -> {
+                val country = _selectedCountry.value ?: return emptyList()
+                searchStationsWithFlac(country = country.name, offset = newOffset, hideBroken = hideBroken)
+            }
+            NavigationItem.Search -> {
+                val query = _searchQuery.value
+                if (query.length <= 2 || _searchMode.value != SearchMode.Name) return emptyList()
+                searchStationsWithFlac(query = query, offset = newOffset, hideBroken = hideBroken)
+            }
+            else -> emptyList()
         }
     }
 
@@ -2127,7 +2277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (selectedGenres.isEmpty() && selectedCountries.isEmpty()) {
                 // This list replaces _allStations, so stop a "load more" for the old list.
-                loadMoreJob?.cancel()
+                requests.page?.cancel()
                 _isLoading.value = true
                 if (_genreGroups.value.isNotEmpty()) {
                     applyFilters()
@@ -2566,19 +2716,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             SearchMode.Name -> SearchMode.Tag
             SearchMode.Tag -> SearchMode.Name
         }
-        _selectedSearchTag.value = null
-        _tagSearchGroups.value = emptyList()
-        if (_searchQuery.value.length > 2) {
-            onSearchQueryChange(_searchQuery.value)
-        }
+        onSearchQueryChange(_searchQuery.value)
     }
 
     fun onSearchQueryChange(query: String) {
+        cancelSearchLoads()
         _searchQuery.value = query
         _selectedSearchTag.value = null
+        _allStations.value = emptyList()
+        _stations.value = emptyList()
+        _tagSearchGroups.value = emptyList()
         if (query.length > 2) {
-            cancelSearchLoads()
-            searchJob = viewModelScope.launch {
+            requests.debounce = viewModelScope.launch {
                 delay(400)
                 when (_searchMode.value) {
                     SearchMode.Name -> searchStations(query)
@@ -2586,12 +2735,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         } else if (query.isEmpty()) {
-            clearSearch()
-        } else {
-            // Too short to search: stop any older request so it can't overwrite
-            // results for the text that is now in the field.
-            cancelSearchLoads()
-            _isLoading.value = false
+            _searchFocusTrigger.value++
         }
     }
 
@@ -2609,10 +2753,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _stations.value = _allStations.value
                 .filter { matchesTag(it) && matchesBitrateFilter(it, bitrates) }
 
-            searchRequestJob = viewModelScope.launch {
+            requests.search = viewModelScope.launch {
                 _isLoading.value = true
                 try {
                     val remoteStations = repository.searchStations(tag = tagName, limit = 100, hideBroken = hideBroken)
+                    ensureActive()
                     _hasMoreStations.value = false
                     val combined = (_allStations.value + remoteStations).distinctBy { it.stationUuid }
                     _allStations.value = combined
@@ -2629,26 +2774,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearSearch() {
-        cancelSearchLoads()
-        _isLoading.value = false
-        _searchQuery.value = ""
-        _allStations.value = emptyList()
-        _stations.value = emptyList()
-        _tagSearchGroups.value = emptyList()
-        _selectedSearchTag.value = null
-        _searchFocusTrigger.value++
-    }
+    fun clearSearch() = onSearchQueryChange("")
 
     private fun searchStationsByTag(tagQuery: String) {
-        searchRequestJob?.cancel()
+        requests.search?.cancel()
         _isLoading.value = true
         _error.value = null
         _selectedSearchTag.value = null
         _stationOffset.value = 0
-        _hasMoreStations.value = true
-        
-        searchRequestJob = viewModelScope.launch {
+        _hasMoreStations.value = false
+
+        requests.search = viewModelScope.launch {
             try {
                 val hideBroken = _hideBrokenStations.value
                 var offset = 0
@@ -2662,6 +2798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     retries++
                 }
                 
+                ensureActive()
                 val tagMap = mutableMapOf<String, MutableList<Station>>()
                 allResults.forEach { station ->
                     station.tags.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { tag ->
@@ -2681,6 +2818,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 _error.value = str(R.string.error_tag_search)
             } finally {
                 if (isActive) _isLoading.value = false
@@ -2690,6 +2828,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @OptIn(UnstableApi::class)
     fun playStation(station: Station, playlist: List<Station>? = null, autoPlay: Boolean = true) {
+        dlna.cancelTransfer()
         consecutiveErrors = 0
         var finalStation = station
         
@@ -2719,6 +2858,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _error.value = null
         _mediaMetadata.value = null
         _audioFormat.value = null
+        lastPlaylist = playlist?.takeIf { it.isNotEmpty() } ?: emptyList()
+
+        if (dlnaConnectedDevice.value != null) {
+            playOnDlna(finalStation, autoPlay)
+            return
+        }
 
         // The media session's bitmap loader supplies the app-icon fallback for the
         // current item; do not embed a full-size icon in every playlist item.
@@ -2861,6 +3006,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * list on screen, then favourites, then recents — whichever contains the current station.
      */
     private fun skipStation(step: Int) {
+        val current = _currentStation.value ?: return
+        if (dlnaConnectingDevice.value != null) dlna.cancelTransfer()
+        if (dlnaConnectedDevice.value != null || dlna.restoringLocal) {
+            val list = lastPlaylist.takeIf { l ->
+                l.size > 1 && l.any { it.stationUuid == current.stationUuid }
+            } ?: listOf(_stations.value, _favoriteStations.value, _recentStations.value)
+                .firstOrNull { l -> l.size > 1 && l.any { it.stationUuid == current.stationUuid } }
+                ?: return
+            val index = list.indexOfFirst { it.stationUuid == current.stationUuid }
+            if (index < 0) return
+            val target = list[Math.floorMod(index + step, list.size)]
+            playStation(target, list)
+            return
+        }
         val p = player ?: return
         if (p.mediaItemCount > 1) {
             if (step > 0) {
@@ -2870,7 +3029,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val current = _currentStation.value ?: return
         val list = listOf(_stations.value, _favoriteStations.value, _recentStations.value)
             .firstOrNull { l -> l.size > 1 && l.any { it.stationUuid == current.stationUuid } }
             ?: return
@@ -2881,6 +3039,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePlayPause() {
+        if (dlna.restoringLocal) {
+            _currentStation.value?.let { playStation(it, lastPlaylist) }
+            return
+        }
+        dlna.cancelTransfer()
+        if (dlnaConnectedDevice.value != null) {
+            val station = _currentStation.value
+            val targetPlaying = !_isPlaying.value
+            if (targetPlaying && station == null) {
+                _error.value = str(R.string.dlna_no_station)
+                return
+            }
+            _isPlaying.value = targetPlaying
+            dlna.setPlaying(targetPlaying, station) { error ->
+                _isPlaying.value = !targetPlaying
+                _error.value = str(R.string.dlna_play_failed, error.message ?: "unknown")
+            }
+            return
+        }
         player?.let {
             if (it.isPlaying) it.pause() else it.play()
             _isPlaying.value = it.isPlaying
@@ -2888,30 +3065,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPlayback() {
+        dlna.disconnect()
+        _dlnaError.value = null
+        player?.pause()
         player?.stop()
+        player?.clearMediaItems()
+        resetProgress()
         _isPlaying.value = false
         _currentStation.value = null
         _mediaMetadata.value = null
         _audioFormat.value = null
+        lastPlaylist = emptyList()
     }
 
-    fun searchStations(query: String) {
+    private fun searchStations(query: String) {
         if (query.isEmpty()) return
-        searchRequestJob?.cancel()
+        requests.search?.cancel()
         _isLoading.value = true
         _error.value = null
         _stationOffset.value = 0
-        _hasMoreStations.value = true
-        
-        searchRequestJob = viewModelScope.launch {
+        _hasMoreStations.value = false
+
+        requests.search = viewModelScope.launch {
             try {
                 val results = searchStationsWithFlac(query = query, hideBroken = _hideBrokenStations.value)
+                ensureActive()
                 val rankedResults = VoiceQuery.rank(results, query)
                 _hasMoreStations.value = rankedResults.size >= 100
                 updateStations(rankedResults)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 _error.value = str(R.string.error_search_failed)
             } finally {
                 if (isActive) _isLoading.value = false
@@ -2920,6 +3105,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        stopDlnaDiscovery()
+        dlna.disconnect()
         controllerFuture?.cancel(true)
         controllerFuture = null
         super.onCleared()

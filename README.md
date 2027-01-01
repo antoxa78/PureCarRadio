@@ -8,6 +8,7 @@ Pure Car Radio is a premium, retro-styled internet radio application for Android
 - **🎙️ Global Discovery**: Access thousands of stations via the community-driven Radio Browser database.
 - **🔥 Popular Stations**: Dedicated section for the world's most-voted and trending radio stations.
 - **🎵 Now Playing Metadata**: Real-time song and artist titles via ICY metadata, with bitrate and codec info on the Now Playing bar.
+- **📡 DLNA Output**: Play a station on a compatible speaker, receiver, or TV on the same network. Use the Cast button or open **Settings → DLNA Output** on your phone or TV.
 - **🔊 Bit-Perfect Audio**: Experimental "Audio Passthrough" mode that bypasses the Android system resampler to output high-fidelity PCM.
 - **🏷️ Smart Browsing**: Explore by Genres (with personalization), Countries, or use the integrated Search.
 - **📊 Real-time Visuals**: Includes a center-weighted animated Waveform Analyzer that reacts to the music.

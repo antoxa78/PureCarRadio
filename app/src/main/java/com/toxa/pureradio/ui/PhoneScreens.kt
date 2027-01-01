@@ -70,6 +70,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -1893,6 +1895,7 @@ fun PhoneSettingsMain(
                 com.toxa.pureradio.ui.viewmodel.WaveformType.BarDotsLevelHold -> stringResource(R.string.waveform_type_dots_hold)
             }
             PhoneSettingsSection(title = stringResource(R.string.settings_playback)) {
+                val dlnaDevice by viewModel.dlnaConnectedDevice.collectAsState()
                 PhoneSettingsRow(
                     title = stringResource(R.string.settings_screensaver),
                     subtitle = if (screensaverEnabled) stringResource(R.string.screensaver_enabled_fmt, screensaverTimeout) else stringResource(R.string.screensaver_disabled),
@@ -1927,6 +1930,16 @@ fun PhoneSettingsMain(
                     trailing = {
                         SettingsSwitch(resumeLastStation) { viewModel.setResumeLastStation(it) }
                     }
+                )
+                PhoneSettingsRow(
+                    title = stringResource(R.string.settings_dlna),
+                    subtitle = dlnaDevice?.let {
+                        stringResource(R.string.dlna_connected_to, it.name)
+                    } ?: stringResource(R.string.settings_dlna_desc),
+                    icon = if (dlnaDevice != null) Icons.Default.CastConnected else Icons.Default.Cast,
+                    showDivider = true,
+                    onClick = { viewModel.openDlnaDialog() },
+                    trailing = { SettingsChevron() }
                 )
             }
         }
@@ -2498,6 +2511,7 @@ fun PhoneNowPlayingBar(viewModel: MainViewModel, onClick: () -> Unit = {}) {
     val bufferedPosition by viewModel.bufferedPosition.collectAsState()
     val isLive by viewModel.isLive.collectAsState()
     val audioFormat by viewModel.audioFormat.collectAsState()
+    val dlnaDevice by viewModel.dlnaConnectedDevice.collectAsState()
 
     currentStation?.let { station ->
         val shape = RoundedCornerShape(22.dp)
@@ -2586,6 +2600,19 @@ fun PhoneNowPlayingBar(viewModel: MainViewModel, onClick: () -> Unit = {}) {
                         }
                     }
 
+                    IconButton(
+                        onClick = { viewModel.openDlnaDialog() },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            if (dlnaDevice != null) Icons.Default.CastConnected else Icons.Default.Cast,
+                            contentDescription = stringResource(
+                                if (dlnaDevice != null) R.string.dlna_connected_desc else R.string.dlna_cast_desc
+                            ),
+                            tint = if (dlnaDevice != null) colors.primary else colors.onSurfaceVariant
+                        )
+                    }
+
                     Surface(
                         shape = CircleShape,
                         color = colors.primary,
@@ -2602,7 +2629,7 @@ fun PhoneNowPlayingBar(viewModel: MainViewModel, onClick: () -> Unit = {}) {
                     }
                 }
 
-                if (isLive) {
+                if (isLive && dlnaDevice == null) {
                     val progress = (bufferedPosition.toFloat() / MainViewModel.MAX_BUFFER_MS).coerceIn(0f, 1f)
                     LinearProgressIndicator(
                         progress = { progress },
@@ -2812,7 +2839,7 @@ private fun PlaybackTimeLabel(playbackTime: Long) {
 @Composable
 private fun PlaybackProgressSection(
     isLive: Boolean,
-    bufferedPosition: Long,
+    bufferedPosition: Long?,
     playbackDuration: Long,
     playbackTime: Long,
     showBufferLabel: Boolean
@@ -2822,7 +2849,7 @@ private fun PlaybackProgressSection(
         .height(4.dp)
         .clip(CircleShape)
     Column(modifier = Modifier.fillMaxWidth()) {
-        if (isLive) {
+        if (isLive && bufferedPosition != null) {
             val progress = (bufferedPosition.toFloat() / MainViewModel.MAX_BUFFER_MS).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progress },
@@ -2845,7 +2872,7 @@ private fun PlaybackProgressSection(
         ) {
             PlaybackTimeLabel(playbackTime)
             Spacer(modifier = Modifier.weight(1f))
-            if (isLive && showBufferLabel) {
+            if (isLive && showBufferLabel && bufferedPosition != null) {
                 Text(
                     text = stringResource(R.string.buffer_seconds, bufferedPosition / 1000),
                     style = MaterialTheme.typography.labelMedium,
@@ -2940,6 +2967,7 @@ private fun NowPlayingFullContent(
     waveformType: com.toxa.pureradio.ui.viewmodel.WaveformType,
     onDismiss: () -> Unit
 ) {
+    val dlnaDevice by viewModel.dlnaConnectedDevice.collectAsState()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2969,6 +2997,19 @@ private fun NowPlayingFullContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            IconButton(onClick = { viewModel.openDlnaDialog() }) {
+                Icon(
+                    if (dlnaDevice != null) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = stringResource(
+                        if (dlnaDevice != null) R.string.dlna_connected_desc else R.string.dlna_cast_desc
+                    ),
+                    tint = if (dlnaDevice != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
             FavoriteToggle(isFavorite) { viewModel.toggleFavorite(station) }
         }
 
@@ -3021,7 +3062,7 @@ private fun NowPlayingFullContent(
 
         PlaybackProgressSection(
             isLive = isLive,
-            bufferedPosition = bufferedPosition,
+            bufferedPosition = bufferedPosition.takeIf { dlnaDevice == null },
             playbackDuration = playbackDuration,
             playbackTime = playbackTime,
             showBufferLabel = true
@@ -3051,6 +3092,7 @@ private fun NowPlayingCompactContent(
     showWaveform: Boolean,
     onDismiss: () -> Unit
 ) {
+    val dlnaDevice by viewModel.dlnaConnectedDevice.collectAsState()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -3157,7 +3199,7 @@ private fun NowPlayingCompactContent(
 
                 PlaybackProgressSection(
                     isLive = isLive,
-                    bufferedPosition = bufferedPosition,
+                    bufferedPosition = bufferedPosition.takeIf { dlnaDevice == null },
                     playbackDuration = playbackDuration,
                     playbackTime = playbackTime,
                     showBufferLabel = false
@@ -3169,6 +3211,19 @@ private fun NowPlayingCompactContent(
         }
 
         Row(modifier = Modifier.align(Alignment.TopEnd)) {
+            IconButton(onClick = { viewModel.openDlnaDialog() }) {
+                Icon(
+                    if (dlnaDevice != null) Icons.Default.CastConnected else Icons.Default.Cast,
+                    contentDescription = stringResource(
+                        if (dlnaDevice != null) R.string.dlna_connected_desc else R.string.dlna_cast_desc
+                    ),
+                    tint = if (dlnaDevice != null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
             FavoriteToggle(isFavorite) { viewModel.toggleFavorite(station) }
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close_desc))

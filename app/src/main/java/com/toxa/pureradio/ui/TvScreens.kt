@@ -50,6 +50,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -160,12 +162,11 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.system.exitProcess
 
 @UnstableApi
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-fun TvMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel) {
+fun TvMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel, onExit: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -204,7 +205,7 @@ fun TvMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel) 
                             )
                         )
                 )
-                TvMainScreen(viewModel)
+                TvMainScreen(viewModel, onExit)
                 
                 val isScreensaverShowing by viewModel.isScreensaverShowing.collectAsState()
                 if (isScreensaverShowing) {
@@ -297,7 +298,7 @@ fun PipContent(viewModel: MainViewModel) {
 @OptIn(ExperimentalTvMaterial3Api::class)
 @UnstableApi
 @Composable
-fun TvMainScreen(viewModel: MainViewModel) {
+fun TvMainScreen(viewModel: MainViewModel, onExit: () -> Unit) {
     val context = LocalContext.current
     val selectedNavItem by viewModel.selectedNavItem.collectAsState()
     val stations by viewModel.stations.collectAsState()
@@ -317,6 +318,7 @@ fun TvMainScreen(viewModel: MainViewModel) {
     val settingsSubMenu by viewModel.settingsSubMenu.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
     val playbackTime by viewModel.playbackTime.collectAsState()
+    val dlnaConnectedDevice by viewModel.dlnaConnectedDevice.collectAsState()
     val isScreensaverShowing by viewModel.isScreensaverShowing.collectAsState()
     val visibleGenres by viewModel.visibleGenres.collectAsState()
     val filteredTags by viewModel.filteredTags.collectAsState()
@@ -444,7 +446,7 @@ fun TvMainScreen(viewModel: MainViewModel) {
                             onClick = {
                                 if (item == NavigationItem.Exit) {
                                     drawerState.setValue(androidx.tv.material3.DrawerValue.Closed)
-                                    showExitDialog = true
+                                    if (quitConfirmationEnabled) showExitDialog = true else onExit()
                                 } else {
                                     viewModel.selectNavigationItem(item)
                                     drawerState.setValue(androidx.tv.material3.DrawerValue.Closed)
@@ -821,10 +823,12 @@ GenreGroupGrid(
                     mediaMetadata = mediaMetadata,
                     audioFormat = audioFormat,
                     waveformType = waveformType,
+                    isDlnaConnected = dlnaConnectedDevice != null,
                     onTogglePlay = { viewModel.togglePlayPause() },
                     onToggleFavorite = { viewModel.toggleFavorite(station) },
                     onNext = { viewModel.playNext() },
-                    onPrevious = { viewModel.playPrevious() }
+                    onPrevious = { viewModel.playPrevious() },
+                    onCastClick = { viewModel.openDlnaDialog() }
                 )
             }
         }
@@ -985,7 +989,7 @@ GenreGroupGrid(
                     Spacer(modifier = Modifier.height(24.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Button(onClick = { showExitDialog = false }, modifier = Modifier.weight(1f), colors = ButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) { Text(stringResource(R.string.no), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }
-                        Button(onClick = { exitProcess(0) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) { Text(stringResource(R.string.yes), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold) }
+                        Button(onClick = onExit, modifier = Modifier.weight(1f), colors = ButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) { Text(stringResource(R.string.yes), modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -1429,6 +1433,25 @@ fun TvSettingsMain(viewModel: MainViewModel, appTheme: AppTheme, quitConfirmatio
                 headlineContent = { Text(stringResource(R.string.settings_resume_last)) }, supportingContent = { Text(stringResource(R.string.settings_resume_last_desc)) },
                 leadingContent = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
                 trailingContent = { Switch(checked = resumeLastStation, onCheckedChange = null) })
+        }
+        item {
+            val dlnaDevice by viewModel.dlnaConnectedDevice.collectAsState()
+            val device = dlnaDevice
+            ListItem(selected = false, onClick = { viewModel.openDlnaDialog() },
+                headlineContent = { Text(stringResource(R.string.settings_dlna)) },
+                supportingContent = {
+                    Text(
+                        device?.let { stringResource(R.string.dlna_connected_to, it.name) }
+                            ?: stringResource(R.string.settings_dlna_desc)
+                    )
+                },
+                leadingContent = {
+                    Icon(
+                        if (device != null) Icons.Default.CastConnected else Icons.Default.Cast,
+                        contentDescription = null
+                    )
+                },
+                trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) })
         }
         item {
             ListItem(selected = false, onClick = { viewModel.setSettingsSubMenu("DefaultCategory") },
@@ -1931,10 +1954,12 @@ fun TvNowPlayingBar(
     mediaMetadata: androidx.media3.common.MediaMetadata?,
     audioFormat: androidx.media3.common.Format?,
     waveformType: com.toxa.pureradio.ui.viewmodel.WaveformType,
+    isDlnaConnected: Boolean,
     onTogglePlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onNext: () -> Unit,
-    onPrevious: () -> Unit
+    onPrevious: () -> Unit,
+    onCastClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier
@@ -2038,6 +2063,11 @@ fun TvNowPlayingBar(
                 Spacer(modifier = Modifier.width(16.dp))
                 
                 TvPlayerButton(
+                    icon = if (isDlnaConnected) Icons.Default.CastConnected else Icons.Default.Cast,
+                    onClick = onCastClick,
+                    tint = if (isDlnaConnected) MaterialTheme.colorScheme.primary else null
+                )
+                TvPlayerButton(
                     icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     onClick = onToggleFavorite,
                     tint = if (isFavorite) MaterialTheme.colorScheme.primary else null
@@ -2048,7 +2078,7 @@ fun TvNowPlayingBar(
                 WaveformAnalyzer(isPlaying = isPlaying, type = waveformType)
             }
         }
-        if (isLive) {
+        if (isLive && !isDlnaConnected) {
             val progress = (bufferedPosition.toFloat() / com.toxa.pureradio.ui.viewmodel.MainViewModel.MAX_BUFFER_MS).coerceIn(0f, 1f)
             LinearProgressIndicator(
                 progress = { progress },

@@ -21,13 +21,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import androidx.activity.viewModels
-import kotlin.system.exitProcess
 import kotlinx.coroutines.launch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.platform.LocalContext
 import com.toxa.pureradio.ui.TvMainLayout
 import com.toxa.pureradio.ui.BackupRestoreDialog
+import com.toxa.pureradio.ui.DlnaDialog
 import com.toxa.pureradio.ui.SplashScreen
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -306,11 +306,12 @@ class MainActivity : ComponentActivity() {
             PureRadioTheme(theme = appTheme) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (isTv()) {
-                        TvMainLayout(isPip, showSplash, viewModel)
+                        TvMainLayout(isPip, showSplash, viewModel, ::exitRadio)
                     } else {
-                        PhoneMainLayout(isPip, showSplash, viewModel)
+                        PhoneMainLayout(isPip, showSplash, viewModel, ::exitRadio)
                     }
                     BackupRestoreDialog(viewModel)
+                    DlnaDialog(viewModel)
                 }
             }
         }
@@ -318,6 +319,13 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             viewModel.isPlaying.collect { updatePipParams() }
         }
+    }
+
+    private fun exitRadio() {
+        // Leave the process alive for the pending DLNA Stop; never wait for network IO here.
+        viewModel.stopPlayback()
+        stopService(Intent(this, PlaybackService::class.java))
+        finishAndRemoveTask()
     }
 
     override fun onDestroy() {
@@ -421,7 +429,7 @@ class MainActivity : ComponentActivity() {
 @UnstableApi
 @kotlin.OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel) {
+fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewModel, onExit: () -> Unit) {
     if (showSplash) {
         SplashScreen()
         return
@@ -443,6 +451,9 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
     val selectedSearchTag by viewModel.selectedSearchTag.collectAsState()
     var showExitDialog by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
+    val requestExit: () -> Unit = {
+        if (quitConfirmationEnabled) showExitDialog = true else onExit()
+    }
 
     BackHandler {
         viewModel.resetScreensaverTimer()
@@ -457,13 +468,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
                 (selectedNavItem == NavigationItem.Home || selectedNavItem == NavigationItem.Countries) -> viewModel.selectCountry(null)
             selectedSearchTag != null && selectedNavItem == NavigationItem.Search -> viewModel.selectSearchTag(null)
             selectedNavItem != NavigationItem.Home -> viewModel.selectNavigationItem(NavigationItem.Home)
-            else -> {
-                if (quitConfirmationEnabled) {
-                    showExitDialog = true
-                } else {
-                    exitProcess(0)
-                }
-            }
+            else -> requestExit()
         }
     }
 
@@ -478,7 +483,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
             }
     ) {
         Scaffold(
-            topBar = { PhoneTopBar(selectedNavItem, quitConfirmationEnabled, viewModel, onShowExitDialog = { showExitDialog = true }) },
+            topBar = { PhoneTopBar(selectedNavItem, viewModel, requestExit) },
             bottomBar = {
                 val currentStation by viewModel.currentStation.collectAsState()
                 if (currentStation != null) {
@@ -515,7 +520,7 @@ fun PhoneMainLayout(isPip: Boolean, showSplash: Boolean, viewModel: MainViewMode
             icon = { PhoneIcon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(40.dp), tint = PhoneMaterialTheme.colorScheme.primary) },
             title = { PhoneText(stringResource(R.string.exit_title), fontWeight = FontWeight.Bold) },
             confirmButton = {
-                TextButton(onClick = { exitProcess(0) }) {
+                TextButton(onClick = onExit) {
                     PhoneText(stringResource(R.string.yes), fontWeight = FontWeight.Bold, color = PhoneMaterialTheme.colorScheme.error)
                 }
             },
@@ -597,9 +602,8 @@ fun PhonePipContent(viewModel: MainViewModel) {
 @Composable
 fun PhoneTopBar(
     selectedNavItem: NavigationItem,
-    quitConfirmationEnabled: Boolean,
     viewModel: MainViewModel,
-    onShowExitDialog: () -> Unit
+    onRequestExit: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -686,17 +690,9 @@ fun PhoneTopBar(
                                     else Color.Transparent
                                 ),
                             onClick = {
-                                if (item == NavigationItem.Exit) {
-                                    if (quitConfirmationEnabled) {
-                                        menuExpanded = false
-                                        onShowExitDialog()
-                                    } else {
-                                        exitProcess(0)
-                                    }
-                                } else {
-                                    menuExpanded = false
-                                    viewModel.selectNavigationItem(item)
-                                }
+                                menuExpanded = false
+                                if (item == NavigationItem.Exit) onRequestExit()
+                                else viewModel.selectNavigationItem(item)
                             }
                         )
                     }
